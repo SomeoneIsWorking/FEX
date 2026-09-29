@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <cstdint>
+#include <cstring>
+#include <cstdlib>
 #include <type_traits>
 #include <errno.h>
 #include <fcntl.h>
@@ -7,6 +9,9 @@
 #include <sys/mman.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#endif
+#ifdef __APPLE__
+#include <mach/kern_return.h>
 #endif
 #include <unistd.h>
 
@@ -62,6 +67,21 @@ static int prctl(int, ...) {
 }
 #endif
 
+#ifdef __APPLE__
+// Apple silicon provides x86 memory ordering (TSO) per thread through the x86_64 compat mode,
+// which requires the cross-architecture entitlement. Wine enables it on every thread it starts;
+// enable it here too so FEX only relies on it when it's actually available.
+extern "C" kern_return_t thread_set_x86_64_compat(uint32_t enable) __attribute__((weak_import));
+
+static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
+  auto Args = reinterpret_cast<const FEXUnixLib_SetHardwareTSOControlArgs*>(_Args);
+  const char* Env = getenv("HADRON_HARDWARE_TSO");
+  if (!thread_set_x86_64_compat || !Env || strcmp(Env, "1")) {  // opt-in, see Wine's enable_hardware_tso
+    return STATUS_NOT_SUPPORTED;
+  }
+  return thread_set_x86_64_compat(Args->Enable) == KERN_SUCCESS ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
+#else
 static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
   auto Args = reinterpret_cast<const FEXUnixLib_SetHardwareTSOControlArgs*>(_Args);
   if (Args->Enable) {
@@ -75,6 +95,7 @@ static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
   prctl(PR_SET_MEM_MODEL, PR_SET_MEM_MODEL_DEFAULT, 0, 0, 0);
   return STATUS_SUCCESS;
 }
+#endif
 
 static NTSTATUS FEXUnixLib_SetKernelUnalignedAtomicControlHandler(void* _Args) {
   auto Args = reinterpret_cast<const FEXUnixLib_SetKernelUnalignedAtomicControl*>(_Args);
