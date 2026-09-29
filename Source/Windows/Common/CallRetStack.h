@@ -7,10 +7,7 @@
 #include <FEXCore/Debug/InternalThreadState.h>
 
 namespace FEX::Windows::CallRetStack {
-// Guard regions must cover whole host pages or they are silently mapped writable. Hosts with
-// pages larger than 4K (16K on Apple Silicon macOS) emulate 4K Windows pages, so use the
-// allocation granularity, which is a multiple of any supported host page size.
-static constexpr uint64_t GuardSize = 0x10000;
+static constexpr uint64_t GuardSize = FEXCore::Utils::FEX_GUARD_SIZE;
 
 struct CallRetStackInfo {
   uint64_t AllocationBase;
