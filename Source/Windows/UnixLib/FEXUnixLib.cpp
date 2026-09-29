@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include <cstdint>
 #include <type_traits>
+#include <errno.h>
 #include <fcntl.h>
 #include <string>
 #include <sys/mman.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 #include "FEXUnixLib.h"
@@ -47,6 +50,16 @@ constexpr NTSTATUS STATUS_INTERNAL_ERROR = 0xC00000E5;
 
 #ifndef PR_GET_TPIDRRO_CPU
 #define PR_GET_TPIDRRO_CPU 0x7F1DBB0
+#endif
+
+#ifdef __APPLE__
+// macOS exposes no userspace control over Apple Silicon's hardware TSO mode, has no
+// kernel unaligned-atomic emulation and no VMA naming. Report the first two as unsupported
+// so FEX falls back to its software implementations.
+static int prctl(int, ...) {
+  errno = ENOSYS;
+  return -1;
+}
 #endif
 
 static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
