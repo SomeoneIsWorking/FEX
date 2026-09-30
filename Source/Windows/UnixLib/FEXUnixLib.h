@@ -13,6 +13,8 @@ enum class FEXUnixLibFunctions : uint32_t {
   MapFile,
   GetPID,
   CheckSupportsTPIDRRO_CPU,
+  JITWriteProtectSupported,
+  JITWriteProtect,
   MAX,
 };
 
@@ -71,3 +73,8 @@ struct FEXUnixLib_CheckSupportsTPIDRRO_CPU {
   uint32_t Result;
 };
 static_assert(sizeof(FEXUnixLib_CheckSupportsTPIDRRO_CPU) == 4);
+
+struct FEXUnixLib_JITWriteProtect {
+  bool Protect;
+};
+static_assert(sizeof(FEXUnixLib_JITWriteProtect) == 1);

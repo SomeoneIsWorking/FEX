@@ -12,6 +12,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach/kern_return.h>
+#include <pthread.h>
 #endif
 #include <unistd.h>
 
@@ -226,6 +227,27 @@ static NTSTATUS FEXUnixLib_CheckSupportsTPIDRRO_CPUHandler(void* _Args) {
   return STATUS_SUCCESS;
 }
 
+#ifdef __APPLE__
+// Wine backs FEX's code buffers with MAP_JIT memory on macOS (MEM_EXTENDED_PARAMETER_WINE_UNIX_JIT),
+// which is writable or executable per thread. FEX switches the calling thread around code writes.
+static NTSTATUS FEXUnixLib_JITWriteProtectSupportedHandler(void* _Args) {
+  return pthread_jit_write_protect_supported_np() ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS FEXUnixLib_JITWriteProtectHandler(void* _Args) {
+  pthread_jit_write_protect_np(reinterpret_cast<const FEXUnixLib_JITWriteProtect*>(_Args)->Protect);
+  return STATUS_SUCCESS;
+}
+#else
+static NTSTATUS FEXUnixLib_JITWriteProtectSupportedHandler(void* _Args) {
+  return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS FEXUnixLib_JITWriteProtectHandler(void* _Args) {
+  return STATUS_NOT_SUPPORTED;
+}
+#endif
+
 extern "C" const unixlib_entry_t __wine_unix_call_funcs[] = {
   FEXUnixLib_SetHardwareTSOControlHandler,
   FEXUnixLib_SetKernelUnalignedAtomicControlHandler,
@@ -236,6 +258,8 @@ extern "C" const unixlib_entry_t __wine_unix_call_funcs[] = {
   FEXUnixLib_MapFileHandler,
   FEXUnixLib_GetPIDHandler,
   FEXUnixLib_CheckSupportsTPIDRRO_CPUHandler,
+  FEXUnixLib_JITWriteProtectSupportedHandler,
+  FEXUnixLib_JITWriteProtectHandler,
 };
 
 static_assert(sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]) == ToUnderlying(FEXUnixLibFunctions::MAX));
