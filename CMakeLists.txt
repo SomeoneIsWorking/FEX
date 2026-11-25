@@ -255,16 +255,15 @@ check_cxx_source_compiles(
 unset(CMAKE_REQUIRED_FLAGS)
 if (HAS_CLANG_PRESERVE_ALL)
   message(STATUS "Clang version ${CMAKE_CXX_COMPILER_VERSION}")
-  set(CLANG_MINIMUM_VERSION 22.1)
-  if (MINGW AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
+  if (MINGW)
+    # Clang 23.1 still miscompiles preserve_all functions for Windows on Arm: the frame lowering can
+    # place a spill slot over the save slot of a callee-saved register, so the function returns with
+    # that register holding the spilled value. The x87 fallbacks (FSIN, FCOS, FPTAN, F2XM1, FPATAN,
+    # FYL2X) returned with the guest's RBX or R12 replaced by the CpuStateFrame pointer.
     message(STATUS "Ignoring broken clang::preserve_all support")
     set(HAS_CLANG_PRESERVE_ALL FALSE)
   else()
     message(STATUS "Has clang::preserve_all")
-    if (MINGW)
-      message(STATUS "Disabling asynchronous-unwind-tables due to bug with preserve_all and mingw")
-      add_compile_options(-fno-asynchronous-unwind-tables)
-    endif()
   endif()
 endif()
 
