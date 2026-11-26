@@ -143,6 +143,8 @@ private:
   size_t DecodedSize {};
   uint64_t TotalInstructions {};
   uint64_t CurrentCodePage {};
+  // Adds a page to the block's code pages, write-protecting it for SMC detection before it is decoded from.
+  void AddCodePage(uint64_t Page);
   bool EntryBlock {};
   bool FinalInstruction {};
   uint64_t MaxInst {};

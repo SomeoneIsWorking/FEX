@@ -1634,12 +1634,12 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 
       if (OpMinPage != CurrentCodePage) {
         CurrentCodePage = OpMinPage;
-        BlockInfo.CodePages.insert(CurrentCodePage);
+        AddCodePage(CurrentCodePage);
       }
 
       if (OpMaxPage != CurrentCodePage) {
         CurrentCodePage = OpMaxPage;
-        BlockInfo.CodePages.insert(CurrentCodePage);
+        AddCodePage(CurrentCodePage);
       }
 
       LastFieldReadSize = 0;
@@ -1779,6 +1779,21 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
   }
 }
 
+void Decoder::AddCodePage(uint64_t Page) {
+  if (!BlockInfo.CodePages.insert(Page).second) {
+    return;
+  }
+
+  // Writes to a page are only trapped for SMC detection once it holds compiled code. If it holds
+  // none yet, protect it before decoding from it: a write racing the decode would otherwise leave
+  // a block built from a mix of old and new bytes, which the disk cache would then store under the
+  // hash of the new ones. Once the page is protected, a racing write faults, and its invalidation
+  // waits for this compilation to finish and then discards the block.
+  if (!Thread->LookupCache->HasCodeInPage(Page)) {
+    CTX->SyscallHandler->MarkGuestExecutableRange(Thread, Page, FEXCore::Utils::FEX_PAGE_SIZE);
+  }
+}
+
 void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState* Thread, uint64_t PC, uint64_t MaxInst) {
   FEXCORE_PROFILE_SCOPED("DecodeInstructions");
   BlockInfo.TotalInstructionCount = 0;
@@ -1827,7 +1842,8 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
 
   CurrentCodePage = PC & FEXCore::Utils::FEX_PAGE_MASK;
 
-  BlockInfo.CodePages = {CurrentCodePage};
+  BlockInfo.CodePages.clear();
+  AddCodePage(CurrentCodePage);
 
   EntryBlock = true;
   FinalInstruction = false;

@@ -285,6 +285,13 @@ public:
 
   GuestToHostMap* Shared = nullptr;
 
+  // Returns true if blocks are registered in the page, which means it is write-protected for SMC detection
+  bool HasCodeInPage(uint64_t Page) {
+    auto lk = Shared->AcquireReadLock();
+    auto It = Shared->CodePages.find(Page >> 12);
+    return It != Shared->CodePages.end() && !It->second.empty();
+  }
+
   // Appends a list of Block {Address} to CodePages [Start, Start + Length)
   // Returns true if new pages are marked as containing code
   bool AddBlockExecutableRange(FEXCore::Core::InternalThreadState* Thread, auto& Addresses, uint64_t Start, uint64_t Length) {
