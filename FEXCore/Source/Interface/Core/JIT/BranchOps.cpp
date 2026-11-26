@@ -193,11 +193,19 @@ DEF_OP(ExitFunction) {
 #endif
   } else {
     ARMEmitter::ForwardLabel SkipFullLookup;
+    ARMEmitter::ForwardLabel FullLookup;
     auto RipReg = GetReg(Op->NewRIP);
 
     if (Op->Hint == IR::BranchHint::Return) {
       // First try to pop from the call-ret stack, otherwise follow the normal path (but ending in a ret)
       ldp<ARMEmitter::IndexType::POST>(TMP1, TMP2, REG_CALLRET_SP, 0x10);
+    }
+
+    // Empty call-ret stack and L1 entries, and invalidated L1 entries, have a guest address of 0, so a branch to 0
+    // would match them and jump to their host code. Leave it to the dispatcher, which raises the guest's fault.
+    (void)cbz(ARMEmitter::Size::i64Bit, RipReg.X(), &FullLookup);
+
+    if (Op->Hint == IR::BranchHint::Return) {
       sub(TMP1, TMP1, RipReg.X());
       (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
     }
@@ -215,6 +223,7 @@ DEF_OP(ExitFunction) {
     // Note: sub+cbnz used over cmp+br to preserve flags.
     sub(TMP1, TMP1, RipReg.X());
     (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
+    (void)Bind(&FullLookup);
     ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
     str(RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
 

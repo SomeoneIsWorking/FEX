@@ -124,7 +124,8 @@ void Dispatcher::EmitDispatcher() {
   FillSpecialRegs(TMP1, TMP2, {.SetFIZ = false, .SetPredRegs = true});
 
   // As ARM64EC uses this as an entrypoint for both guest calls and host returns, opportunistically try to return
-  // using the call-ret stack to avoid unbalancing it.
+  // using the call-ret stack to avoid unbalancing it. An empty entry's guest address is 0, so never for a target of 0.
+  (void)cbz(ARMEmitter::Size::i64Bit, EC_CALL_CHECKER_PC_REG, &LoopTop);
   ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, REG_CALLRET_SP);
   // EC_CALL_CHECKER_PC_REG is REG_PF which isn't touched by any of the above
   sub(ARMEmitter::Size::i64Bit, TMP1, EC_CALL_CHECKER_PC_REG, TMP1);

@@ -186,9 +186,9 @@ public:
   }
 
   uintptr_t FindBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t Address) {
-    // Try L1, no lock needed
+    // Try L1, no lock needed. Empty and invalidated entries have a guest address of 0, so it can't be looked up there.
     auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[Address & L1PointerMask];
-    if (L1Entry.GuestCode == Address) {
+    if (L1Entry.GuestCode == Address && Address != 0) {
       return L1Entry.HostCode;
     }
 
