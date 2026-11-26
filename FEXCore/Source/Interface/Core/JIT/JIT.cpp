@@ -569,7 +569,6 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
   // See ExitFunction in BranchOps.cpp for an assembly level view of the handled cases.
   uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
   uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
-  auto BranchOffset = HostCode / 4 - CallerAddress / 4;
 
   uint32_t ExpectedKnownCallMarkerInst = 0;
   ARMEmitter::Emitter ExpectedKnownCallMarkerEmit(reinterpret_cast<uint8_t*>(&ExpectedKnownCallMarkerInst), 4);
@@ -580,6 +579,17 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
 
   // Lock here is necessary to prevent simultaneous linking and delinking
   auto lk = Thread->LookupCache->AcquireWriteLock();
+
+  // The target was looked up or compiled before the invalidation lock was taken again, so it may have been invalidated
+  // since, and linking to that block would keep this caller running it until the target is invalidated again. Link to
+  // the block the target is mapped to now, which may also be another thread's compilation of it, and if it isn't mapped
+  // any more let the dispatcher look it up.
+  HostCode = Thread->LookupCache->Shared->MappedHostCode(GuestRip, lk);
+  if (!HostCode) {
+    Frame->State.rip = GuestRip;
+    return Frame->Pointers.DispatcherLoopTop;
+  }
+  auto BranchOffset = HostCode / 4 - CallerAddress / 4;
 
   // The callsite and link record are in the CodeBuffer
   FEXCore::Allocator::ScopedJITWrite JITWrite;

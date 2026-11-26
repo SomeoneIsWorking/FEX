@@ -114,6 +114,12 @@ struct GuestToHostMap {
     return &HostCode->second;
   }
 
+  // Returns the host code Address is mapped to now, or 0, for a lookup made without this lock held
+  uintptr_t MappedHostCode(uint64_t Address, const LookupCacheWriteLockToken&) const {
+    auto It = BlockList.find(Address);
+    return It != BlockList.end() ? It->second.HostCode : 0;
+  }
+
   bool Erase(uint64_t Address, const LookupCacheWriteLockToken&) {
     // Sever any links to this block
     auto lower = BlockLinks->lower_bound({Address, nullptr});
