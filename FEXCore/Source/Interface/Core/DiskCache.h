@@ -250,6 +250,11 @@ namespace DiskCache {
   // This must be changed any time codegen changes occur!
   // Be aware of the impact of changing this frequently!
   static constexpr uint16_t FormatVersion = 44;
+  // Changed by a downstream fix that makes blocks cached before it unsafe to load, when the
+  // codegen, and so FormatVersion, stays the same. It is hashed into the bucket next to
+  // FormatVersion, so the buckets written with it differ from an upstream build's.
+  // 1: blocks compiled from half-written code could be cached (write-protect before decoding).
+  static constexpr uint16_t DownstreamVersion = 1;
 
   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
 

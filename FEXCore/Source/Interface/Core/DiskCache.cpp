@@ -406,8 +406,9 @@ namespace DiskCache {
 
     struct __attribute__((packed)) {
       uint16_t FormatVersion;
+      uint16_t DownstreamVersion;
       uint64_t HostFeaturesHash;
-    } MachineBucketData = {FormatVersion, HostFeatureHash.HostFeaturesHash};
+    } MachineBucketData = {FormatVersion, DownstreamVersion, HostFeatureHash.HostFeaturesHash};
 
     uint8_t ProcessFeaturesHash {};
     memcpy(&ProcessFeaturesHash, &HostFeatureHash.ProcessFeaturesHash, sizeof(ProcessFeaturesHash));
