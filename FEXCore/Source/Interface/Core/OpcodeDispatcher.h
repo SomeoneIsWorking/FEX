@@ -2200,7 +2200,10 @@ private:
   }
 
   void StoreDF(Ref Value) {
+    // Written through: no host register holds DF, so a fault reconstructed mid-block reads it from the context
     StoreContext(DFIndex, Value);
+    _StoreContextGPR(OpSize::i8Bit, Value, offsetof(Core::CPUState, flags[X86State::RFLAG_DF_RAW_LOC]));
+    RegCache.Written &= ~(1ull << DFIndex);
   }
 
   Ref GetRFLAG(unsigned BitOffset, bool Invert = false) {
