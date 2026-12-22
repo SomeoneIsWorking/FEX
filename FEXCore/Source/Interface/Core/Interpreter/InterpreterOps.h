@@ -31,6 +31,21 @@ enum FallbackABI {
   FABI_F64x2_F64_PTR,
   FABI_I32_I64_I64_V128_V128_I16,
   FABI_I32_V128_V128_I16,
+  // The dispatcher's own routines, in front of the call of the same shape
+  FABI_F80_ADD,
+  FABI_F80_SUB,
+  FABI_F80_MUL,
+  FABI_F80_TO_F32,
+  FABI_F80_TO_F64,
+  FABI_F80_DIV,
+  FABI_F80_SQRT,
+  FABI_F80_COMPARE,
+  FABI_F80_TO_I16,
+  FABI_F80_TO_I32,
+  FABI_F80_TO_I64,
+  FABI_F80_TRUNCATE_TO_I16,
+  FABI_F80_TRUNCATE_TO_I32,
+  FABI_F80_TRUNCATE_TO_I64,
   FABI_UNKNOWN,
 };
 struct FallbackInfo {

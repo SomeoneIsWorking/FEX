@@ -120,6 +120,26 @@ private:
   void EmitF32ToExtF80();
   void EmitF64ToExtF80();
 
+  // x87 arithmetic on ordinary values; each falls through, operands untouched, for the rest (F80Arithmetic.cpp)
+  void EmitF80AddSub(bool Subtract);
+  void EmitF80Mul();
+  void EmitF80ToFloat(bool Double);
+  void EmitF80Div();
+  void EmitF80Sqrt();
+  void EmitF80Compare();
+  void EmitF80ToInt(uint32_t Bits, bool Truncate);
+  void EmitSignedZero(ARMEmitter::Register SignExp);
+  void EnterF80();
+  void LeaveF80();
+  void SaveNZCV();
+  void RestoreNZCV();
+  void BranchUnlessNearest24Or53(ARMEmitter::ForwardLabel* Softfloat);
+  void BranchUnlessHostRoundsToNearest(ARMEmitter::ForwardLabel* Slow);
+  void RoundDoubleToF80(ARMEmitter::Register Sig, ARMEmitter::Register Exponent, ARMEmitter::Register SignExp, ARMEmitter::Register Scratch,
+                        ARMEmitter::ForwardLabel* Slow);
+  void RoundF80(ARMEmitter::Register Sig, ARMEmitter::Register Exponent, ARMEmitter::Register SignExp, ARMEmitter::Register Scratch,
+                ARMEmitter::ForwardLabel* Slow);
+
   // Shared label set for the LUT-based F64 log2 path used by both FYL2X and
   // FYL2XP1. The pool is emitted once via EmitF64Log2Constants.
   struct F64Log2Constants {

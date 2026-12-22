@@ -34,7 +34,7 @@ static void SleepThread(FEXCore::Context::ContextImpl* CTX, FEXCore::Core::CpuSt
   CTX->SyscallHandler->SleepThread(CTX, Frame);
 }
 
-constexpr size_t MAX_DISPATCHER_CODE_SIZE = FEXCore::Utils::FEX_PAGE_SIZE * 4;
+constexpr size_t MAX_DISPATCHER_CODE_SIZE = FEXCore::Utils::FEX_PAGE_SIZE * 16;
 
 Dispatcher::Dispatcher(FEXCore::Context::ContextImpl* ctx)
   : Arm64Emitter(ctx, FEXCore::Allocator::VirtualAlloc(MAX_DISPATCHER_CODE_SIZE, true), MAX_DISPATCHER_CODE_SIZE)
@@ -622,30 +622,38 @@ void Dispatcher::EmitDispatcher() {
 
   // Interpreter fallbacks
   {
-    constexpr static std::array<FallbackABI, FABI_UNKNOWN> ABIS {{
-      FABI_F80_I16_F32_PTR,
-      FABI_F80_I16_F64_PTR,
-      FABI_F80_I16_I16_PTR,
-      FABI_F80_I16_I32_PTR,
-      FABI_F32_I16_F80_PTR,
-      FABI_F64_I16_F80_PTR,
-      FABI_F64_F64_PTR,
-      FABI_F64_F64_F64_PTR,
-      FABI_I16_I16_F80_PTR,
-      FABI_I32_I16_F80_PTR,
-      FABI_I64_I16_F80_PTR,
-      FABI_I64_I16_F80_F80_PTR,
-      FABI_F80_I16_F80_PTR,
-      FABI_F80_I16_F80_F80_PTR,
-      FABI_F80x2_I16_F80_PTR,
-      FABI_F64x2_F64_PTR,
-      FABI_I32_I64_I64_V128_V128_I16,
-      FABI_I32_V128_V128_I16,
-    }};
+    constexpr static std::array ABIS {
+      FABI_F80_I16_F32_PTR,           FABI_F80_I16_F64_PTR,     FABI_F80_I16_I16_PTR,   FABI_F80_I16_I32_PTR,
+      FABI_F32_I16_F80_PTR,           FABI_F64_I16_F80_PTR,     FABI_F64_F64_PTR,       FABI_F64_F64_F64_PTR,
+      FABI_I16_I16_F80_PTR,           FABI_I32_I16_F80_PTR,     FABI_I64_I16_F80_PTR,   FABI_I64_I16_F80_F80_PTR,
+      FABI_F80_I16_F80_PTR,           FABI_F80_I16_F80_F80_PTR, FABI_F80x2_I16_F80_PTR, FABI_F64x2_F64_PTR,
+      FABI_I32_I64_I64_V128_V128_I16, FABI_I32_V128_V128_I16,
+    };
 
     for (auto ABI : ABIS) {
       ABIPointers[ABI] = GenerateABICall(ABI);
     }
+
+    const auto InFrontOf = [this](FallbackABI ABI, auto&& Emit) {
+      const auto Address = GetCursorAddress<uint64_t>();
+      Emit();
+      GenerateABICall(ABI);
+      return Address;
+    };
+    ABIPointers[FABI_F80_ADD] = InFrontOf(FABI_F80_I16_F80_F80_PTR, [this] { EmitF80AddSub(false); });
+    ABIPointers[FABI_F80_SUB] = InFrontOf(FABI_F80_I16_F80_F80_PTR, [this] { EmitF80AddSub(true); });
+    ABIPointers[FABI_F80_MUL] = InFrontOf(FABI_F80_I16_F80_F80_PTR, [this] { EmitF80Mul(); });
+    ABIPointers[FABI_F80_TO_F32] = InFrontOf(FABI_F32_I16_F80_PTR, [this] { EmitF80ToFloat(false); });
+    ABIPointers[FABI_F80_TO_F64] = InFrontOf(FABI_F64_I16_F80_PTR, [this] { EmitF80ToFloat(true); });
+    ABIPointers[FABI_F80_DIV] = InFrontOf(FABI_F80_I16_F80_F80_PTR, [this] { EmitF80Div(); });
+    ABIPointers[FABI_F80_SQRT] = InFrontOf(FABI_F80_I16_F80_PTR, [this] { EmitF80Sqrt(); });
+    ABIPointers[FABI_F80_COMPARE] = InFrontOf(FABI_I64_I16_F80_F80_PTR, [this] { EmitF80Compare(); });
+    ABIPointers[FABI_F80_TO_I16] = InFrontOf(FABI_I16_I16_F80_PTR, [this] { EmitF80ToInt(16, false); });
+    ABIPointers[FABI_F80_TO_I32] = InFrontOf(FABI_I32_I16_F80_PTR, [this] { EmitF80ToInt(32, false); });
+    ABIPointers[FABI_F80_TO_I64] = InFrontOf(FABI_I64_I16_F80_PTR, [this] { EmitF80ToInt(64, false); });
+    ABIPointers[FABI_F80_TRUNCATE_TO_I16] = InFrontOf(FABI_I16_I16_F80_PTR, [this] { EmitF80ToInt(16, true); });
+    ABIPointers[FABI_F80_TRUNCATE_TO_I32] = InFrontOf(FABI_I32_I16_F80_PTR, [this] { EmitF80ToInt(32, true); });
+    ABIPointers[FABI_F80_TRUNCATE_TO_I64] = InFrontOf(FABI_I64_I16_F80_PTR, [this] { EmitF80ToInt(64, true); });
   }
 
   (void)Bind(&l_CTX);
