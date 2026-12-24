@@ -1150,6 +1150,10 @@ void Arm64JITCore::Emulate128BitGather(IR::OpSize Size, IR::OpSize ElementSize, 
       }
     }
 
+    if (CTX->Config.GuestBase) {
+      orr(ARMEmitter::Size::i64Bit, TempMemReg, TempMemReg, CTX->Config.GuestBase);
+    }
+
     // Now that the address is calculated. Do the load.
     switch (ElementSize) {
     case IR::OpSize::i8Bit: ld1<ARMEmitter::SubRegSize::i8Bit>(ResultReg.Q(), i, TempMemReg); break;

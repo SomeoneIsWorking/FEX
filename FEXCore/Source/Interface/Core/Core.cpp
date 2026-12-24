@@ -643,7 +643,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
 
         if (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection) {
           auto ExistingCodePtr = reinterpret_cast<uint8_t*>(Block.Entry + BlockInstructionsLength);
-          auto InstAddressReg = Thread->OpDispatcher->_EntrypointOffset(GPRSize, InstAddress - GuestRIP);
+          auto InstAddressReg = Thread->OpDispatcher->GuestAddress(Thread->OpDispatcher->_EntrypointOffset(GPRSize, InstAddress - GuestRIP));
 
           auto Value = FEXCore::Utils::crc32(ExistingCodePtr, DecodedInfo->InstSize);
           auto CRC = WantsDiskCachePatching ?
@@ -661,8 +661,8 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
           Thread->OpDispatcher->StartNewBlock();
 
           // Generate a relocatable entry for invalidation purposes.
-          auto EntryToInvalidate = Thread->OpDispatcher->_EntrypointOffset(GPRSize, 0);
-          auto NewRIP = Thread->OpDispatcher->_EntrypointOffset(GPRSize, InstAddress - GuestRIP);
+          auto EntryToInvalidate = Thread->OpDispatcher->GuestAddress(Thread->OpDispatcher->_EntrypointOffset(GPRSize, 0));
+          auto NewRIP = Thread->OpDispatcher->GuestAddress(Thread->OpDispatcher->_EntrypointOffset(GPRSize, InstAddress - GuestRIP));
           // Invalidate and exit the function
           Thread->OpDispatcher->_ThreadRemoveCodeEntry(EntryToInvalidate, NewRIP);
 
@@ -1110,7 +1110,7 @@ void ContextImpl::ThreadRemoveCodeEntryFromJit(FEXCore::Core::CpuStateFrame* Fra
 
 std::optional<CustomIRResult>
 ContextImpl::AddCustomIREntrypoint(uintptr_t Entrypoint, CustomIREntrypointHandler Handler, void* Creator, void* Data) {
-  LOGMAN_THROW_A_FMT(Config.Is64BitMode || !(Entrypoint >> 32), "64-bit Entrypoint in 32-bit mode {:x}", Entrypoint);
+  LOGMAN_THROW_A_FMT(Config.Is64BitMode || Entrypoint == WrapGuestRIP32(Entrypoint), "64-bit Entrypoint in 32-bit mode {:x}", Entrypoint);
 
   std::unique_lock lk(CustomIRMutex);
 
@@ -1187,7 +1187,7 @@ void ContextImpl::MarkMonoBackpatcherBlock(uint64_t BlockEntry) {
 }
 
 void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* Thread, uintptr_t Entrypoint) {
-  LOGMAN_THROW_A_FMT(Config.Is64BitMode || !(Entrypoint >> 32), "64-bit Entrypoint in 32-bit mode {:x}", Entrypoint);
+  LOGMAN_THROW_A_FMT(Config.Is64BitMode || Entrypoint == WrapGuestRIP32(Entrypoint), "64-bit Entrypoint in 32-bit mode {:x}", Entrypoint);
 
   std::scoped_lock lk(CustomIRMutex);
 

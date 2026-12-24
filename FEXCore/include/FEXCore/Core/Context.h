@@ -69,6 +69,14 @@ public:
   FEX_DEFAULT_VISIBILITY virtual bool InitCore() = 0;
 
   /**
+   * @brief Places a 32-bit guest's address space at Base (4GB aligned) instead of at zero.
+   *
+   * Call before InitCore. Guest registers and memory keep 32-bit addresses, while every RIP that FEXCore and the frontend exchange
+   * is the full host address.
+   */
+  FEX_DEFAULT_VISIBILITY virtual void SetGuestBase(uint64_t Base) = 0;
+
+  /**
    * @brief Executes the supplied thread context on the current thread until a return is requested
    */
   FEX_DEFAULT_VISIBILITY virtual void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) = 0;

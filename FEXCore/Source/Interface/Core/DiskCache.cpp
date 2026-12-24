@@ -401,6 +401,9 @@ namespace DiskCache {
     }
 
     fextl::string SerializedConfig = FEXCore::Config::SerializeForCache();
+    if (CTX->Config.GuestBase) {
+      SerializedConfig += fextl::fmt::format("GuestBase={:x}", CTX->Config.GuestBase);
+    }
 
     const auto HostFeatureHash = CTX->HostFeatures.HashForCaching();
 

@@ -39,9 +39,8 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
   // Calculate flags early.
   CalculateDeferredFlags();
 
-  const auto GPRSize = GetGPROpSize();
   auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
-  _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
+  StoreRIP(NewRIP);
 
   if (IsSyscallInst) {
     // If this is the `Syscall` instruction rather than `int 0x80` then we need to do some additional work.
@@ -465,7 +464,7 @@ void OpDispatchBuilder::LEAVEOp(OpcodeArgs) {
   const auto OperandSize = (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_OPERAND_SIZE) ? OpSize::i16Bit : GPRSize;
 
   // First we move RBP in to RSP and then behave effectively like a pop
-  auto SP = _RMWHandle(LoadGPRRegister(X86State::REG_RBP));
+  Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RBP));
   auto NewGPR = Pop(OperandSize, SP);
 
   // Store the new stack pointer
@@ -655,14 +654,8 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
 
   if (GetGPROpSize() == OpSize::i32Bit) {
     // If the GPRSize is 4 then we need to be careful about PC wrapping
-    if (TargetOffset < 0 && -TargetOffset > InstRIP) {
-      // Invert the signed value if we are underflowing
-      TargetOffset = 0x1'0000'0000ULL + TargetOffset;
-    } else if (TargetOffset >= 0 && Target >= 0x1'0000'0000ULL) {
-      // We are overflowing, wrap around
-      TargetOffset = TargetOffset - 0x1'0000'0000ULL;
-    }
-    Target &= 0xFFFFFFFFU;
+    Target = CTX->WrapGuestRIP32(Target);
+    TargetOffset = static_cast<int64_t>(Target - InstRIP);
   }
 
   FlushRegisterCache();
@@ -847,15 +840,8 @@ void OpDispatchBuilder::JUMPOp(OpcodeArgs) {
 
   if (GetGPROpSize() == OpSize::i32Bit) {
     // If the GPRSize is 4 then we need to be careful about PC wrapping
-    if (TargetOffset < 0 && -TargetOffset > InstRIP) {
-      // Invert the signed value if we are underflowing
-      TargetOffset = 0x1'0000'0000ULL + TargetOffset;
-    } else if (TargetOffset >= 0 && TargetRIP >= 0x1'0000'0000ULL) {
-      // We are overflowing, wrap around
-      TargetOffset = TargetOffset - 0x1'0000'0000ULL;
-    }
-
-    TargetRIP &= 0xFFFFFFFFU;
+    TargetRIP = CTX->WrapGuestRIP32(TargetRIP);
+    TargetOffset = static_cast<int64_t>(TargetRIP - InstRIP);
   }
 
   CalculateDeferredFlags();
@@ -3371,7 +3357,9 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
 
     Ref Result_Src = _AllocateGPR(false);
     Ref Result_Dst = _AllocateGPR(false);
-    _MemCpy(CTX->IsAtomicTSOEnabled(), Size, DstAddr, SrcAddr, Counter, LoadDir(1), Result_Dst, Result_Src);
+    _MemCpy(CTX->IsAtomicTSOEnabled(), Size, GuestAddress(DstAddr), GuestAddress(SrcAddr), Counter, LoadDir(1), Result_Dst, Result_Src);
+    Result_Dst = GuestAddressFromHost(Result_Dst);
+    Result_Src = GuestAddressFromHost(Result_Src);
 
     if (DstSegment) {
       Result_Dst = Sub(OpSize::i64Bit, Result_Dst, DstSegment);
@@ -4311,7 +4299,8 @@ void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg
   // Fun quirk, if we mask the selector then it is premultiplied by 8 which we need to do for accessing anyway.
   auto SegmentOffset = _And(OpSize::i32Bit, Segment, _Constant(0xfff8));
   Ref SegmentBase = _LoadContextGPRIndexed(GDT, OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, segment_arrays[0]), 8);
-  Ref NewSegment = _LoadMemGPR(OpSize::i64Bit, SegmentBase, SegmentOffset, OpSize::i8Bit, MemOffsetType::UXTW, 1);
+  // The descriptor table is host memory.
+  Ref NewSegment = IREmitter::_LoadMemGPR(OpSize::i64Bit, SegmentBase, SegmentOffset, OpSize::i8Bit, MemOffsetType::UXTW, 1);
   CheckLegacySegmentWrite(NewSegment, SegmentReg);
 
   // Extract the 32-bit base from the GDT segment.
@@ -4992,17 +4981,16 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
   // Calculate flags early.
   FlushRegisterCache();
 
-  const auto GPRSize = GetGPROpSize();
 
   if (SetRIPToNext) {
     BlockSetRIP = SetRIPToNext;
 
     // We want to set RIP to the next instruction after INT3/INT1
     auto NewRIP = GetRelocatedPC(Op);
-    _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
+    StoreRIP(NewRIP);
   } else if (Op->OP != 0xCE) {
     auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
-    _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
+    StoreRIP(NewRIP);
   }
 
   if (Op->OP == 0xCE) { // Conditional to only break if Overflow == 1
@@ -5017,7 +5005,7 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
     StartNewBlock();
 
     auto NewRIP = GetRelocatedPC(Op);
-    _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
+    StoreRIP(NewRIP);
     Break(Reason);
 
     // Make sure to start a new block after ending this one
@@ -5253,11 +5241,10 @@ void OpDispatchBuilder::RDRANDOp(OpcodeArgs, bool Reseed) {
 }
 
 void OpDispatchBuilder::BreakOp(OpcodeArgs, FEXCore::IR::BreakDefinition BreakDefinition, Ref RelocatedPC) {
-  const auto GPRSize = GetGPROpSize();
 
   // We don't actually support this instruction
   // Multiblock may hit it though
-  _StoreContextGPR(GPRSize, GetRelocatedPC(Op, -Op->InstSize), offsetof(FEXCore::Core::CPUState, rip));
+  StoreRIP(GetRelocatedPC(Op, -Op->InstSize));
   Break(BreakDefinition, RelocatedPC);
 
   if (Multiblock) {
@@ -5272,7 +5259,7 @@ void OpDispatchBuilder::BreakOp(OpcodeArgs, FEXCore::IR::BreakDefinition BreakDe
 void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
   const auto GPRSize = GetGPROpSize();
   auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
-  _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
+  StoreRIP(NewRIP);
 
   uint32_t DR6Value {1U << BP};
   _StoreContextGPR(GPRSize, _Constant(DR6Value), offsetof(FEXCore::Core::CPUState, Dr6));

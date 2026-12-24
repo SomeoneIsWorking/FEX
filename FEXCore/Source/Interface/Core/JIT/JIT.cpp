@@ -732,12 +732,8 @@ bool Arm64JITCore::IsInlineEntrypointOffset(const IR::OrderedNodeWrapper& WNode,
   if (OpHeader->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
     auto Op = OpHeader->C<IR::IROp_InlineEntrypointOffset>();
     if (Value) {
-      uint64_t Mask = ~0ULL;
-      const auto Size = OpHeader->Size;
-      if (Size == IR::OpSize::i32Bit) {
-        Mask = 0xFFFF'FFFFULL;
-      }
-      *Value = (Entry + Op->Offset) & Mask;
+      const uint64_t RIP = Entry + Op->Offset;
+      *Value = OpHeader->Size == IR::OpSize::i32Bit ? CTX->WrapGuestRIP32(RIP) : RIP;
     }
     return true;
   } else {

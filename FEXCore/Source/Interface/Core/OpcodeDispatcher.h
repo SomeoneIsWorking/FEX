@@ -199,13 +199,16 @@ public:
     return _CondJump(Src, InlineConst, InvalidNode, InvalidNode, Cond, OpSize::iInvalid, false);
   }
   IRPair<IROp_ExitFunction> ExitFunction(Ref NewRIP, BranchHint Hint = BranchHint::None) {
-    FlushRegisterCache();
-    return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, InvalidNode, InvalidNode);
+    return ExitFunction(NewRIP, Hint, InvalidNode, InvalidNode);
   }
   IRPair<IROp_ExitFunction> ExitFunction(Ref NewRIP, BranchHint Hint, Ref CallReturnAddress, Ref CallReturnBlock,
                                          uint64_t PatchSiteAddress = 0, uint64_t PatchSiteSize = 0) {
     FlushRegisterCache();
-    return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, CallReturnAddress, CallReturnBlock, PatchSiteAddress, PatchSiteSize);
+    // The backend turns an inline entrypoint offset into the full RIP itself.
+    if (GetOpHeader(WrapNode(NewRIP))->Op != OP_INLINEENTRYPOINTOFFSET) {
+      NewRIP = GuestAddress(NewRIP);
+    }
+    return _ExitFunction(GetOpSize(NewRIP), NewRIP, Hint, GuestAddress(CallReturnAddress), CallReturnBlock, PatchSiteAddress, PatchSiteSize);
   }
   IRPair<IROp_Break> Break(BreakDefinition Reason, Ref RelocatedPC = nullptr) {
     FlushRegisterCache();
@@ -218,6 +221,231 @@ public:
     FlushRegisterCache();
     return _Thunk(ArgPtr, ThunkNameHash);
   }
+
+  /**
+   * @name Guest memory access
+   *
+   * These hide IREmitter's raw operations, so that every guest access goes through GuestAddress. An access to host memory names
+   * IREmitter explicitly.
+   * @{ */
+
+  // Host address of a guest address.
+  Ref GuestAddress(Ref Addr) {
+    const uint64_t Base = CTX->Config.GuestBase;
+    if (!Base || Addr == InvalidNode) {
+      return Addr;
+    }
+    uint64_t Value {};
+    if (IsValueConstant(WrapNode(Addr), &Value)) {
+      return Constant(CTX->WrapGuestRIP32(Value));
+    }
+    return _Or(OpSize::i64Bit, Addr, Constant(Base));
+  }
+
+  // Guest address of a host address that GuestAddress made.
+  Ref GuestAddressFromHost(Ref Addr) {
+    return CTX->Config.GuestBase ? _Bfe(OpSize::i64Bit, 32, 0, Addr) : Addr;
+  }
+
+  void StoreRIP(Ref RIP) {
+    _StoreContextGPR(CTX->Config.GuestBase ? OpSize::i64Bit : GetGPROpSize(), GuestAddress(RIP), offsetof(FEXCore::Core::CPUState, rip));
+  }
+
+  auto _LoadMem(RegClass Class, OpSize Size, Ref Addr, OpSize Align = OpSize::i8Bit) {
+    return IREmitter::_LoadMem(Class, Size, GuestAddress(Addr), Align);
+  }
+
+  auto _LoadMem(RegClass Class, OpSize Size, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_LoadMem(Class, Size, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMem(RegClass Class, OpSize Size, Ref Value, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_StoreMem(Class, Size, Value, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _LoadMemGPR(OpSize Size, Ref Addr, OpSize Align = OpSize::i8Bit) {
+    return IREmitter::_LoadMemGPR(Size, GuestAddress(Addr), Align);
+  }
+
+  auto _LoadMemGPR(OpSize Size, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_LoadMemGPR(Size, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMemGPR(OpSize Size, Ref Addr, Ref Value, OpSize Align = OpSize::i8Bit) {
+    return IREmitter::_StoreMemGPR(Size, GuestAddress(Addr), Value, Align);
+  }
+
+  auto _StoreMemGPR(OpSize Size, Ref Value, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_StoreMemGPR(Size, Value, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMemPairGPR(OpSize Size, Ref Value1, Ref Value2, Ref Addr, uint32_t Offset) {
+    return IREmitter::_StoreMemPairGPR(Size, Value1, Value2, GuestAddress(Addr), Offset);
+  }
+
+  auto _LoadMemFPR(OpSize Size, Ref Addr, OpSize Align = OpSize::i8Bit) {
+    return IREmitter::_LoadMemFPR(Size, GuestAddress(Addr), Align);
+  }
+
+  auto _LoadMemFPR(OpSize Size, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_LoadMemFPR(Size, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMemFPR(OpSize Size, Ref Addr, Ref Value, OpSize Align = OpSize::i8Bit) {
+    return IREmitter::_StoreMemFPR(Size, GuestAddress(Addr), Value, Align);
+  }
+
+  auto _StoreMemFPR(OpSize Size, Ref Value, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_StoreMemFPR(Size, Value, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMemPairFPR(OpSize Size, Ref Value1, Ref Value2, Ref Addr, uint32_t Offset) {
+    return IREmitter::_StoreMemPairFPR(Size, Value1, Value2, GuestAddress(Addr), Offset);
+  }
+
+  auto _LoadMemTSO(RegClass Class, OpSize Size, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_LoadMemTSO(Class, Size, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _StoreMemTSO(RegClass Class, OpSize Size, Ref Value, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_StoreMemTSO(Class, Size, Value, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _LoadMemPair(RegClass Class, OpSize Size, Ref Addr, uint32_t Offset, Ref OutValue1, Ref OutValue2) {
+    return IREmitter::_LoadMemPair(Class, Size, GuestAddress(Addr), Offset, OutValue1, OutValue2);
+  }
+
+  auto _StoreMemPair(RegClass Class, OpSize Size, Ref Value1, Ref Value2, Ref Addr, uint32_t Offset) {
+    return IREmitter::_StoreMemPair(Class, Size, Value1, Value2, GuestAddress(Addr), Offset);
+  }
+
+  auto _StoreStackMem(OpSize SourceSize, OpSize StoreSize, Ref Addr, Ref Offset, OpSize Align, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_StoreStackMem(SourceSize, StoreSize, GuestAddress(Addr), Offset, Align, OffsetType, OffsetScale);
+  }
+
+  auto _LoadMemX87SVEOptPredicate(OpSize RegisterSize, OpSize ElementSize, Ref Addr) {
+    return IREmitter::_LoadMemX87SVEOptPredicate(RegisterSize, ElementSize, GuestAddress(Addr));
+  }
+
+  auto _StoreMemX87SVEOptPredicate(OpSize RegisterSize, OpSize ElementSize, Ref Value, Ref Addr) {
+    return IREmitter::_StoreMemX87SVEOptPredicate(RegisterSize, ElementSize, Value, GuestAddress(Addr));
+  }
+
+  auto _VLoadVectorMasked(OpSize RegisterSize, OpSize ElementSize, Ref Mask, Ref Addr, Ref Offset, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_VLoadVectorMasked(RegisterSize, ElementSize, Mask, GuestAddress(Addr), Offset, OffsetType, OffsetScale);
+  }
+
+  auto _VStoreVectorMasked(OpSize RegisterSize, OpSize ElementSize, Ref Mask, Ref Data, Ref Addr, Ref Offset, MemOffsetType OffsetType,
+                           uint8_t OffsetScale) {
+    return IREmitter::_VStoreVectorMasked(RegisterSize, ElementSize, Mask, Data, GuestAddress(Addr), Offset, OffsetType, OffsetScale);
+  }
+
+  auto _VLoadVectorElement(OpSize RegisterSize, OpSize ElementSize, Ref DstSrc, uint8_t Index, Ref Addr) {
+    return IREmitter::_VLoadVectorElement(RegisterSize, ElementSize, DstSrc, Index, GuestAddress(Addr));
+  }
+
+  auto _VStoreVectorElement(OpSize RegisterSize, OpSize ElementSize, Ref Value, uint8_t Index, Ref Addr) {
+    return IREmitter::_VStoreVectorElement(RegisterSize, ElementSize, Value, Index, GuestAddress(Addr));
+  }
+
+  auto _VBroadcastFromMem(OpSize RegisterSize, OpSize ElementSize, Ref Addr) {
+    return IREmitter::_VBroadcastFromMem(RegisterSize, ElementSize, GuestAddress(Addr));
+  }
+
+  auto _VLoadNonTemporal(OpSize RegisterSize, Ref Addr, int8_t Offset) {
+    return IREmitter::_VLoadNonTemporal(RegisterSize, GuestAddress(Addr), Offset);
+  }
+
+  auto _VStoreNonTemporal(OpSize RegisterSize, Ref Value, Ref Addr, int8_t Offset) {
+    return IREmitter::_VStoreNonTemporal(RegisterSize, Value, GuestAddress(Addr), Offset);
+  }
+
+  auto _VStoreNonTemporalPair(OpSize RegisterSize, Ref ValueLow, Ref ValueHigh, Ref Addr, int8_t Offset) {
+    return IREmitter::_VStoreNonTemporalPair(RegisterSize, ValueLow, ValueHigh, GuestAddress(Addr), Offset);
+  }
+
+  auto _CacheLineClear(Ref Addr, bool Serialize) {
+    return IREmitter::_CacheLineClear(GuestAddress(Addr), Serialize);
+  }
+
+  auto _CacheLineClean(Ref Addr) {
+    return IREmitter::_CacheLineClean(GuestAddress(Addr));
+  }
+
+  auto _CacheLineZero(Ref Addr) {
+    return IREmitter::_CacheLineZero(GuestAddress(Addr));
+  }
+
+  auto _Prefetch(bool ForStore, bool Stream, int8_t CacheLevel, Ref Addr, Ref Offset, MemOffsetType OffsetType, uint8_t OffsetScale) {
+    return IREmitter::_Prefetch(ForStore, Stream, CacheLevel, GuestAddress(Addr), Offset, OffsetType, OffsetScale);
+  }
+
+  auto _CAS(OpSize Size, Ref Expected, Ref Desired, Ref Addr) {
+    return IREmitter::_CAS(Size, Expected, Desired, GuestAddress(Addr));
+  }
+
+  auto _CASPair(OpSize Size, Ref ExpectedLo, Ref ExpectedHi, Ref DesiredLo, Ref DesiredHi, Ref Addr, Ref OutLo, Ref OutHi) {
+    return IREmitter::_CASPair(Size, ExpectedLo, ExpectedHi, DesiredLo, DesiredHi, GuestAddress(Addr), OutLo, OutHi);
+  }
+
+  auto _AtomicSwap(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicSwap(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchAdd(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchAdd(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchSub(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchSub(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchAnd(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchAnd(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchCLR(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchCLR(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchOr(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchOr(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchXor(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_AtomicFetchXor(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _MonoBackpatcherWrite(OpSize Size, Ref Value, Ref Addr) {
+    return IREmitter::_MonoBackpatcherWrite(Size, Value, GuestAddress(Addr));
+  }
+
+  auto _AtomicFetchNeg(OpSize Size, Ref Addr) {
+    return IREmitter::_AtomicFetchNeg(Size, GuestAddress(Addr));
+  }
+
+  // Pushes Value and returns the new stack pointer.
+  Ref _Push(OpSize Size, OpSize ValueSize, Ref Value, Ref Addr) {
+    if (!CTX->Config.GuestBase) {
+      return IREmitter::_Push(Size, ValueSize, Value, Addr);
+    }
+    Ref NewSP = Sub(Size, Addr, IR::OpSizeToSize(ValueSize));
+    _StoreMemGPR(ValueSize, NewSP, Value);
+    return NewSP;
+  }
+
+  // Returns the address past the last element set.
+  Ref _MemSet(bool IsAtomic, OpSize Size, Ref Prefix, Ref Addr, Ref Value, Ref Length, Ref Direction) {
+    if (!CTX->Config.GuestBase) {
+      return IREmitter::_MemSet(IsAtomic, Size, Prefix, Addr, Value, Length, Direction);
+    }
+    const bool HasPrefix = Prefix != InvalidNode;
+    Ref Dest = HasPrefix ? Add(OpSize::i32Bit, Addr, Prefix) : Addr;
+    Ref End = GuestAddressFromHost(IREmitter::_MemSet(IsAtomic, Size, InvalidNode, GuestAddress(Dest), Value, Length, Direction));
+    return HasPrefix ? Sub(OpSize::i32Bit, End, Prefix) : End;
+  }
+
+  /**  @} */
 
   bool FinishOp(uint64_t NextRIP, bool LastOp) {
     ++RegCache.Index;
@@ -2736,7 +2964,13 @@ private:
     return _StoreMemPairAutoTSO(RegClass::FPR, Size, A, Value1, Value2, Align);
   }
 
-  Ref Pop(IR::OpSize Size, Ref SP_RMW) {
+  Ref Pop(IR::OpSize Size, Ref& SP_RMW) {
+    if (CTX->Config.GuestBase) {
+      Ref Value = _LoadMemGPR(Size, SP_RMW);
+      SP_RMW = Add(GetGPROpSize(), SP_RMW, IR::OpSizeToSize(Size));
+      return Value;
+    }
+
     Ref Value = _AllocateGPR(false);
     _Pop(Size, SP_RMW, Value);
     return Value;
@@ -2744,9 +2978,7 @@ private:
 
   Ref Pop(IR::OpSize Size) {
     Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
-    Ref Value = _AllocateGPR(false);
-
-    _Pop(Size, SP, Value);
+    Ref Value = Pop(Size, SP);
 
     // Store the new stack pointer
     StoreGPRRegister(X86State::REG_RSP, SP);
@@ -2775,17 +3007,17 @@ private:
       uint64_t C;
     };
 
-    ArithRef() {}
+    ArithRef() { }
 
     ArithRef(IREmitter* IREmit, Ref Reference)
       : E(IREmit)
       , IsConstant(false)
-      , R(Reference) {}
+      , R(Reference) { }
 
     ArithRef(IREmitter* IREmit, uint64_t K)
       : E(IREmit)
       , IsConstant(true)
-      , C(K) {}
+      , C(K) { }
 
     ArithRef Neg() {
       return IsConstant ? ArithRef(E, -C) : ArithRef(E, E->_Neg(OpSize::i64Bit, R));

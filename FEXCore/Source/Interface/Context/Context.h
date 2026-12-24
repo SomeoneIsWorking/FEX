@@ -139,6 +139,16 @@ public:
   // Context base class implementation.
   bool InitCore() override;
 
+  void SetGuestBase(uint64_t Base) override {
+    LOGMAN_THROW_A_FMT(!Config.Is64BitMode && (Base & 0xFFFF'FFFFULL) == 0, "Guest base needs a 32-bit guest and 4GB alignment");
+    Config.GuestBase = Base;
+  }
+
+  // The full RIP of a 32-bit guest's EIP, wrapped at 4GB.
+  uint64_t WrapGuestRIP32(uint64_t RIP) const {
+    return Config.GuestBase | (RIP & 0xFFFF'FFFFULL);
+  }
+
   void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
 
   bool CheckIfBlockIsCacheable(FEXCore::Core::InternalThreadState&, uint64_t GuestRIP, uint64_t MaxInst) override;
@@ -345,6 +355,8 @@ public:
 public:
   struct {
     uint64_t VirtualMemSize {1ULL << 36};
+    // Host address of a 32-bit guest's address zero.
+    uint64_t GuestBase {};
     uint64_t TSCScale = 0;
 
     // Used if the JIT needs to have its interrupt fault code emitted.

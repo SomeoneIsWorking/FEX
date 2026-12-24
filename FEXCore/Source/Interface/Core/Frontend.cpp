@@ -1206,7 +1206,7 @@ void Decoder::BranchTargetInMultiblockRange() {
 
   if (GPRSize == IR::OpSize::i32Bit) {
     // If we are running a 32bit guest then wrap around addresses that go above 32bit
-    TargetRIP &= 0xFFFFFFFFU;
+    TargetRIP = CTX->WrapGuestRIP32(TargetRIP);
   }
 
   if (Conditional) {
@@ -1311,7 +1311,7 @@ bool Decoder::InstCanContinue() const {
 
     if (GPRSize == IR::OpSize::i32Bit) {
       // If we are running a 32bit guest then wrap around addresses that go above 32bit
-      TargetRIP &= 0xFFFFFFFFU;
+      TargetRIP = CTX->WrapGuestRIP32(TargetRIP);
     }
 
     if (TargetRIP == NextRIP) {

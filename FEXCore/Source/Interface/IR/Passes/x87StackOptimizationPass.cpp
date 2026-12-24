@@ -180,7 +180,7 @@ private:
                    .IndexType = MemOffsetType::SXTX,
                    .IndexScale = OffsetScale,
                    .AddrSize = OpSize::i64Bit};
-    A = SelectAddressMode(IREmit, A, GPROpSize, Features.SupportsTSOImm9, false, false, OpSize::i16Bit);
+    A = SelectAddressMode(IREmit, A, OpSize::i64Bit, Features.SupportsTSOImm9, false, false, OpSize::i16Bit);
     IREmit->_StoreMemGPR(OpSize::i16Bit, Upper, A.Base, A.Index, OpSize::i64Bit, MemOffsetType::SXTX, A.IndexScale);
   }
 
@@ -192,7 +192,7 @@ private:
                      .IndexType = MemOffsetType::SXTX,
                      .IndexScale = OffsetScale,
                      .AddrSize = OpSize::i64Bit};
-      AddrNode = LoadEffectiveAddress(IREmit, A, GPROpSize, false);
+      AddrNode = LoadEffectiveAddress(IREmit, A, OpSize::i64Bit, false);
       IREmit->_StoreMemX87SVEOptPredicate(OpSize::i128Bit, OpSize::i16Bit, StackNode, AddrNode);
     } else {
       F80SplitStore_Helper(Op, StackNode, AddrNode, Offset, Align, OffsetType, OffsetScale);
