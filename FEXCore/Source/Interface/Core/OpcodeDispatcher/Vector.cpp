@@ -2587,12 +2587,7 @@ Ref OpDispatchBuilder::CVTGPR_To_FPRImpl(OpcodeArgs, IR::OpSize DstElementSize, 
   return _VInsElement(OpSize::i128Bit, DstElementSize, 0, 0, Src1, Converted);
 }
 
-Ref OpDispatchBuilder::CVTFPR_To_GPRImpl(OpcodeArgs, Ref Src, IR::OpSize SrcElementSize, bool HostRoundingMode) {
-  // Source Element size is determined by instruction
-  // GPR size is determined by REX.W
-  // But instruction does not support 16bit register operands
-  const auto GPRSize = std::max(OpSize::i32Bit, OpSizeFromDst(Op));
-
+Ref OpDispatchBuilder::CVTFPR_To_GPRImpl(IR::OpSize GPRSize, Ref Src, IR::OpSize SrcElementSize, bool HostRoundingMode) {
   if (CTX->HostFeatures.SupportsFRINTTS) {
     // When we have FRINTTS, this is a two-step process. First, we round to the
     // right integer (where _Vector_FToISized matches x86 semantics), then just
@@ -2623,9 +2618,11 @@ void OpDispatchBuilder::CVTFPR_To_GPR(OpcodeArgs, IR::OpSize SrcElementSize, boo
   // memory, then we want to load the element size exactly.
   const auto SrcSize = Op->Src[0].IsGPR() ? OpSize::i128Bit : SrcElementSize;
   Ref Src = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
-  Ref Result = CVTFPR_To_GPRImpl(Op, Src, SrcElementSize, HostRoundingMode);
-
+  // Source Element size is determined by instruction
+  // GPR size is determined by REX.W
+  // But instruction does not support 16bit register operands
   const auto DestSize = std::max(OpSize::i32Bit, OpSizeFromDst(Op));
+  Ref Result = CVTFPR_To_GPRImpl(DestSize, Src, SrcElementSize, HostRoundingMode);
   StoreResultGPR_WithOpSize(Op, Op->Dest, Result, DestSize);
 }
 

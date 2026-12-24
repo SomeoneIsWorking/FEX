@@ -597,7 +597,7 @@ void OpDispatchBuilder::AVX128_CVTFPR_To_GPR(OpcodeArgs, IR::OpSize SrcElementSi
     Src.Low = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcElementSize, Op->Flags);
   }
 
-  Ref Result = CVTFPR_To_GPRImpl(Op, Src.Low, SrcElementSize, HostRoundingMode);
+  Ref Result = CVTFPR_To_GPRImpl(std::max(OpSize::i32Bit, OpSizeFromDst(Op)), Src.Low, SrcElementSize, HostRoundingMode);
   StoreResultGPR(Op, Result);
 }
 

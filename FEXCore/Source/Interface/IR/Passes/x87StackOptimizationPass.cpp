@@ -470,7 +470,8 @@ inline Ref X87StackOptimization::GetX87ValidTag_Slow(uint8_t Offset) {
 
 inline Ref X87StackOptimization::LoadStackValueAtOffset_Slow(uint8_t Offset) {
   OrderedNode* TopOffsetAddress = GetOffsetTopAddressWithCache_Slow(Offset);
-  auto Size = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
+  // Reduced precision keeps the integer an FILD loaded in the upper half.
+  constexpr auto Size = OpSize::i128Bit;
   if (!TopValueCache[Offset]) {
     TopValueCache[Offset] = IREmit->_LoadMemFPR(Size, TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size, MemOffsetType::SXTX, 1);
   }
@@ -615,7 +616,7 @@ void X87StackOptimization::FlushCachedRegs() {
     FlushTopPending = false;
   }
 
-  auto Size = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
+  constexpr auto Size = OpSize::i128Bit;
   for (size_t i = 0; i < FlushValuesPending.size(); i++) {
     if (FlushValuesPending[i]) {
       OrderedNode* TopOffsetAddress = GetOffsetTopAddressWithCache_Slow(i);

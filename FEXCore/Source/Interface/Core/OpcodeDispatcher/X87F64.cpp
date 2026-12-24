@@ -102,7 +102,11 @@ void OpDispatchBuilder::FILDF64(OpcodeArgs) {
   if (ReadWidth == OpSize::i16Bit) {
     Data = _Sbfe(OpSize::i64Bit, IR::OpSizeAsBits(ReadWidth), 0, Data);
   }
-  auto ConvertedData = _Float_FromGPR_S(OpSize::i64Bit, ReadWidth == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, Data);
+  Ref ConvertedData = _Float_FromGPR_S(OpSize::i64Bit, ReadWidth == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, Data);
+  if (ReadWidth == OpSize::i64Bit) {
+    // Old code copies 64-bit integers with FILD/FISTP. A double can't hold all of them, so the integer goes along in the upper half.
+    ConvertedData = _VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, ConvertedData, Data);
+  }
   _PushStack(ConvertedData, Invalid(), OpSize::iInvalid);
   StoreX87FIP(Op);
 }
@@ -110,25 +114,17 @@ void OpDispatchBuilder::FILDF64(OpcodeArgs) {
 void OpDispatchBuilder::FISTF64(OpcodeArgs, bool Truncate) {
   const auto Size = OpSizeFromSrc(Op);
 
-  Ref data = _ReadStackValue(0);
-  bool CanUseFloatReg = Size == OpSize::i64Bit;
-  if (CanUseFloatReg) {
-    // If possible, it's faster to keep the data in an FPR than doing a GPR transfer.
-    if (Truncate) {
-      data = _Vector_FToZS(OpSize::i128Bit, OpSize::i64Bit, data);
-    } else {
-      data = _Vector_FToS(OpSize::i128Bit, OpSize::i64Bit, data);
-    }
-    StoreResultFPR_WithOpSize(Op, Op->Dest, data, OpSize::i64Bit, OpSize::i8Bit);
-  } else {
-    if (Truncate) {
-      data = _Float_ToGPR_ZS(Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, OpSize::i64Bit, data);
-    } else {
-      data = _Float_ToGPR_S(Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, OpSize::i64Bit, data);
-    }
-    StoreResultGPR_WithOpSize(Op, Op->Dest, data, Size, OpSize::i8Bit,
-                              CTX->IsVectorAtomicTSOEnabled() ? MemoryAccessType::DEFAULT : MemoryAccessType::NONTSO);
+  Ref Value = _ReadStackValue(0);
+  Ref Data = CVTFPR_To_GPRImpl(std::max(OpSize::i32Bit, Size), Value, OpSize::i64Bit, !Truncate);
+  if (Size == OpSize::i64Bit) {
+    // The integer FILD left in the upper half, if this is still the value it was converted to.
+    Ref Integer = _VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, Value, 1);
+    Data = _Select(OpSize::i64Bit, OpSize::i64Bit, CondClass::EQ, _Float_FromGPR_S(OpSize::i64Bit, OpSize::i64Bit, Integer), Value, Integer, Data);
+  } else if (Size == OpSize::i16Bit) {
+    Data = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::EQ, _Sbfe(OpSize::i32Bit, 16, 0, Data), Data, Data, Constant(0x8000));
   }
+  StoreResultGPR_WithOpSize(Op, Op->Dest, Data, Size, OpSize::i8Bit,
+                            CTX->IsVectorAtomicTSOEnabled() ? MemoryAccessType::DEFAULT : MemoryAccessType::NONTSO);
 
   if ((Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0) {
     _PopStackDestroy();

@@ -255,7 +255,7 @@ namespace DiskCache {
   // FormatVersion, so the buckets written with it differ from an upstream build's.
   // 1: blocks compiled from half-written code could be cached (write-protect before decoding).
   // 2: floats and doubles are stored as ordered integers.
-  static constexpr uint16_t DownstreamVersion = 2;
+  static constexpr uint16_t DownstreamVersion = 3;
 
   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
 

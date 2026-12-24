@@ -1748,7 +1748,7 @@ private:
   Ref Scalar_CVT_Float_To_FloatImpl(OpcodeArgs, IR::OpSize DstElementSize, IR::OpSize SrcElementSize,
                                     const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op);
 
-  Ref CVTFPR_To_GPRImpl(OpcodeArgs, Ref Src, IR::OpSize SrcElementSize, bool HostRoundingMode);
+  Ref CVTFPR_To_GPRImpl(IR::OpSize GPRSize, Ref Src, IR::OpSize SrcElementSize, bool HostRoundingMode);
 
   Ref Vector_CVT_Float_To_Int32Impl(OpcodeArgs, IR::OpSize DstSize, Ref Src, IR::OpSize SrcSize, IR::OpSize SrcElementSize,
                                     bool HostRoundingMode, bool ZeroUpperHalf);

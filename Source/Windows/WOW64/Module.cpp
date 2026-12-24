@@ -587,6 +587,10 @@ void BTCpuProcessInit() {
 
   FEXCore::Config::Set(FEXCore::Config::CONFIG_INTERPRETER_INSTALLED, "0");
   FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "0");
+  // 32-bit games do much of their arithmetic on the x87 unit, and Windows starts it at double precision.
+  if (!FEXCore::Config::Exists(FEXCore::Config::CONFIG_X87REDUCEDPRECISION)) {
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_X87REDUCEDPRECISION, "1");
+  }
   FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ExecutablePath);
   FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, ExecutableName);
 
