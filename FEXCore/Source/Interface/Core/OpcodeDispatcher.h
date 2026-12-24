@@ -2592,7 +2592,19 @@ private:
     }
   }
 
+  // A float or double is stored through a general register, ordered like an integer. On Apple's cores a plain store
+  // makes every later load of the same eight bytes start over while an ordered load is in flight, which costs more
+  // than the ordering.
+  bool StoresScalarAsGPR(RegClass Class, OpSize Size) const {
+    return Class == RegClass::FPR && (Size == OpSize::i32Bit || Size == OpSize::i64Bit) && !IsTSOEnabled(RegClass::FPR) &&
+           IsTSOEnabled(RegClass::GPR);
+  }
+
   Ref _StoreMemAutoTSO(RegClass Class, OpSize Size, Ref Addr, Ref Value, OpSize Align = OpSize::i8Bit) {
+    if (StoresScalarAsGPR(Class, Size)) {
+      return _StoreMemAutoTSO(RegClass::GPR, Size, Addr, _VExtractToGPR(OpSize::i128Bit, Size, Value, 0), Align);
+    }
+
     if (IsTSOEnabled(Class)) {
       return _StoreMemTSO(Class, Size, Value, Addr, Invalid(), Align, MemOffsetType::SXTX, 1);
     } else {
@@ -2684,6 +2696,10 @@ private:
   }
 
   Ref _StoreMemAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, Ref Value, OpSize Align = OpSize::i8Bit) {
+    if (!A.NonTSO && StoresScalarAsGPR(Class, Size)) {
+      return _StoreMemAutoTSO(RegClass::GPR, Size, A, _VExtractToGPR(OpSize::i128Bit, Size, Value, 0), Align);
+    }
+
     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
     const auto B = SelectAddressMode(this, A, GetGPROpSize(), CTX->HostFeatures.SupportsTSOImm9, AtomicTSO, Class != RegClass::GPR, Size);
 
