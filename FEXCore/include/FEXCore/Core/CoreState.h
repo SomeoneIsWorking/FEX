@@ -424,6 +424,10 @@ struct JITPointers {
   uint64_t F64FYL2XP1Handler {};
   uint64_t F64FPREMHandler {};
   uint64_t F64FPREM1Handler {};
+  // Access profile (MemoryProfile.h): the process's owner table, this thread's counters and its number.
+  uint64_t ProfileOwners {};
+  uint64_t ProfileCounts {};
+  uint64_t ProfileThread {};
   /**  @} */
 
   // Copy of process-wide named vector constants data.

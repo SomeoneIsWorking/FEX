@@ -169,6 +169,9 @@ private:
     return IR::PhysicalRegister(Node).AsRegClass();
   }
 
+  // Counts one ordered access per 64 KB of guest memory; uses TMP1-TMP4 and leaves the flags alone.
+  void EmitAccessProfile(ARMEmitter::Register Base, int64_t Offset, bool IsStore);
+
   [[nodiscard]]
   ARMEmitter::Register GetZeroableReg(IR::OrderedNodeWrapper Src) const {
     uint64_t Const;

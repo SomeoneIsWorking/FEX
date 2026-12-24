@@ -764,6 +764,36 @@ DEF_OP(LoadMemPair) {
   }
 }
 
+void Arm64JITCore::EmitAccessProfile(ARMEmitter::Register Base, int64_t Offset, bool IsStore) {
+  using namespace FEXCore::Core;
+  ARMEmitter::ForwardLabel Skip {};
+  ARMEmitter::ForwardLabel Same {};
+  ldr(TMP2, STATE_PTR(CpuStateFrame, Pointers.ProfileOwners));
+  (void)cbz(ARMEmitter::Size::i64Bit, TMP2, &Skip);
+  if (Offset < 0) {
+    sub(ARMEmitter::Size::i64Bit, TMP1, Base, static_cast<uint32_t>(-Offset));
+  } else {
+    add(ARMEmitter::Size::i64Bit, TMP1, Base, static_cast<uint32_t>(Offset));
+  }
+  ubfx(ARMEmitter::Size::i64Bit, TMP1, TMP1, 16, 20);
+  add(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP1, ARMEmitter::ShiftType::LSL, 3);
+  ldr(TMP4, STATE_PTR(CpuStateFrame, Pointers.ProfileThread));
+  ldr(TMP3.W(), TMP2, 0);
+  sub(ARMEmitter::Size::i32Bit, TMP3, TMP3, TMP4);
+  (void)cbz(ARMEmitter::Size::i32Bit, TMP3, &Same);
+  str(TMP4.W(), TMP2, 0);
+  ldr(TMP3.W(), TMP2, 4);
+  add(ARMEmitter::Size::i32Bit, TMP3, TMP3, 1);
+  str(TMP3.W(), TMP2, 4);
+  (void)Bind(&Same);
+  ldr(TMP2, STATE_PTR(CpuStateFrame, Pointers.ProfileCounts));
+  add(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP1, ARMEmitter::ShiftType::LSL, 4);
+  ldr(TMP3, TMP2, IsStore ? 8 : 0);
+  add(ARMEmitter::Size::i64Bit, TMP3, TMP3, 1);
+  str(TMP3, TMP2, IsStore ? 8 : 0);
+  (void)Bind(&Skip);
+}
+
 DEF_OP(LoadMemTSO) {
   const auto Op = IROp->C<IR::IROp_LoadMemTSO>();
   const auto OpSize = IROp->Size;
@@ -783,6 +813,7 @@ DEF_OP(LoadMemTSO) {
       bool IsInline = IsInlineConstant(Op->Offset, &Offset);
       LOGMAN_THROW_A_FMT(IsInline, "expected immediate");
     }
+    EmitAccessProfile(MemReg, static_cast<int64_t>(Offset), false);
 
     if (OpSize == IR::OpSize::i8Bit) {
       // 8bit load is always aligned to natural alignment
@@ -1807,6 +1838,7 @@ DEF_OP(StoreMemTSO) {
       bool IsInline = IsInlineConstant(Op->Offset, &Offset);
       LOGMAN_THROW_A_FMT(IsInline, "expected immediate");
     }
+    EmitAccessProfile(MemReg, static_cast<int64_t>(Offset), true);
 
     if (OpSize == IR::OpSize::i8Bit) {
       // 8bit load is always aligned to natural alignment
