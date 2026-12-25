@@ -1442,6 +1442,10 @@ public:
         DefIndex = 0;
       }
       RegCache.Index = 0;
+
+      for (auto& Scalar : RegCache.Scalar) {
+        Scalar = nullptr;
+      }
     }
 
     if (!MMXOnly) {
@@ -1727,6 +1731,10 @@ private:
   //   - Example 32bit ADDSS Dest, Src
   //   - Dest[31:0] = Dest[31:0] + Src[31:0]
   //   - Dest[{256,128}:32] = (Unmodified)
+  // Without AFP a scalar operation takes a separate insert in its destination. Emitting that as an operation of its own
+  // lets later ones read the scalar result directly. Returns nullptr for what is better left whole.
+  Ref SplitScalarInsert(IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize, Ref Src1, Ref Src2);
+
   Ref VectorScalarInsertALUOpImpl(OpcodeArgs, IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize,
                                   const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op, bool ZeroUpperBits);
 
@@ -2289,7 +2297,38 @@ private:
 
     // The index of the current instruction in the current block.
     uint32_t Index;
+
+    // For an XMM register whose element 0 was last written on its own in the current block, the VInsElement that did it.
+    // Its source holds the element without the latency of the insert.
+    Ref Scalar[16];
   } RegCache {};
+
+  // The insert of a lone element 0 that Value, a whole XMM register, comes from, or nullptr.
+  Ref ScalarInsertOf(Ref Value) {
+    const auto IROp = GetOpHeader(WrapNode(Value));
+    if (IROp->Op == OP_VINSELEMENT) {
+      const auto Insert = IROp->C<IR::IROp_VInsElement>();
+      return IROp->Size == OpSize::i128Bit && Insert->DestIdx == 0 && Insert->SrcIdx == 0 ? Value : nullptr;
+    }
+    if (IROp->Op == OP_LOADREGISTER) {
+      const auto Load = IROp->C<IR::IROp_LoadRegister>();
+      const auto Index = FPR0Index + Load->Reg;
+      // Only while the register still holds what was loaded.
+      if (Load->Class == RegClass::FPR && (RegCache.Cached & (1ull << Index)) && RegCache.Value[Index] == Value) {
+        return RegCache.Scalar[Load->Reg];
+      }
+    }
+    return nullptr;
+  }
+
+  // Value for an operation that reads only its element 0.
+  Ref ScalarElementOf(Ref Value, IR::OpSize ElementSize) {
+    const auto Insert = ScalarInsertOf(Value);
+    if (!Insert || GetOpHeader(WrapNode(Insert))->ElementSize != ElementSize) {
+      return Value;
+    }
+    return UnwrapNode(GetOpHeader(WrapNode(Insert))->C<IR::IROp_VInsElement>()->SrcVector);
+  }
 
   void InvalidateReg(uint8_t Index) {
     uint64_t Bit = (1ull << (uint64_t)Index);
@@ -2408,6 +2447,9 @@ private:
 
     uint64_t Bit = (1ull << (uint64_t)Index);
 
+    if (Index >= FPR0Index && Index <= FPR15Index) {
+      RegCache.Scalar[Index - FPR0Index] = ScalarInsertOf(Value);
+    }
     RegCache.Value[Index] = Value;
     RegCache.Cached |= Bit;
     RegCache.Written |= Bit;

@@ -327,6 +327,25 @@ void OpDispatchBuilder::VectorALUROp(OpcodeArgs, IROps IROp, IR::OpSize ElementS
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, ALUOp);
 }
 
+Ref OpDispatchBuilder::SplitScalarInsert(IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize, Ref Src1, Ref Src2) {
+  if (CTX->HostFeatures.SupportsAFP || DstSize != OpSize::i128Bit) {
+    return nullptr;
+  }
+
+  const auto Scalar1 = ScalarElementOf(Src1, ElementSize);
+  const auto Scalar2 = ScalarElementOf(Src2, ElementSize);
+  Ref Result {};
+  switch (IROp) {
+  case OP_VFADDSCALARINSERT: Result = _VFAdd(ElementSize, ElementSize, Scalar1, Scalar2); break;
+  case OP_VFSUBSCALARINSERT: Result = _VFSub(ElementSize, ElementSize, Scalar1, Scalar2); break;
+  case OP_VFMULSCALARINSERT: Result = _VFMul(ElementSize, ElementSize, Scalar1, Scalar2); break;
+  case OP_VFDIVSCALARINSERT: Result = _VFDiv(ElementSize, ElementSize, Scalar1, Scalar2); break;
+  case OP_VFSQRTSCALARINSERT: Result = _VFSqrt(ElementSize, ElementSize, Scalar2); break;
+  default: return nullptr;
+  }
+  return _VInsElement(DstSize, ElementSize, 0, 0, Src1, Result);
+}
+
 Ref OpDispatchBuilder::VectorScalarInsertALUOpImpl(OpcodeArgs, IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize,
                                                    const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op,
                                                    bool ZeroUpperBits) {
@@ -337,6 +356,12 @@ Ref OpDispatchBuilder::VectorScalarInsertALUOpImpl(OpcodeArgs, IROps IROp, IR::O
 
   Ref Src1 = LoadSourceFPR_WithOpSize(Op, Src1Op, DstSize, Op->Flags);
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Src2Op, SrcSize, Op->Flags, {.AllowUpperGarbage = true});
+
+  if (!ZeroUpperBits) {
+    if (auto Result = SplitScalarInsert(IROp, DstSize, ElementSize, Src1, Src2)) {
+      return Result;
+    }
+  }
 
   // If OpSize == ElementSize then it only does the lower scalar op
   DeriveOp(ALUOp, IROp, _VFAddScalarInsert(DstSize, ElementSize, Src1, Src2, ZeroUpperBits));
@@ -365,6 +390,12 @@ Ref OpDispatchBuilder::VectorScalarUnaryInsertALUOpImpl(OpcodeArgs, IROps IROp, 
 
   Ref Src1 = LoadSourceFPR_WithOpSize(Op, Src1Op, DstSize, Op->Flags);
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Src2Op, SrcSize, Op->Flags, {.AllowUpperGarbage = true});
+
+  if (!ZeroUpperBits) {
+    if (auto Result = SplitScalarInsert(IROp, DstSize, ElementSize, Src1, Src2)) {
+      return Result;
+    }
+  }
 
   // If OpSize == ElementSize then it only does the lower scalar op
   DeriveOp(ALUOp, IROp, _VFSqrtScalarInsert(DstSize, ElementSize, Src1, Src2, ZeroUpperBits));
@@ -3405,7 +3436,7 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
   Ref Src1 = LoadSourceFPR_WithOpSize(Op, Op->Dest, OpSize::i128Bit, Op->Flags);
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
 
-  Comiss(ElementSize, Src1, Src2);
+  Comiss(ElementSize, ScalarElementOf(Src1, ElementSize), ScalarElementOf(Src2, ElementSize));
 }
 
 void OpDispatchBuilder::LDMXCSR(OpcodeArgs) {
