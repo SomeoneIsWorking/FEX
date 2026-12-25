@@ -1771,6 +1771,11 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 
   for (auto& Block : BlockInfo.Blocks) {
     Block.IsEntryPoint = BlockInfo.EntryPoints.contains(Block.Entry);
+    if (CTX->SyscallHandler->MustValidateGuestCode(Block.Entry) ||
+        (Block.Size && CTX->SyscallHandler->MustValidateGuestCode(Block.Entry + Block.Size - 1))) {
+      Block.ForceFullSMCDetection = true;
+      BlockInfo.ValidatesCode = true;
+    }
   }
 
   // now that multiblock has settled down, remove any branch masks we put down that didn't end the block
@@ -1798,6 +1803,7 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
   FEXCORE_PROFILE_SCOPED("DecodeInstructions");
   BlockInfo.TotalInstructionCount = 0;
   BlockInfo.Blocks.clear();
+  BlockInfo.ValidatesCode = false;
   VisitedBlocks.clear();
   // Reset internal state management
   Paused = false;

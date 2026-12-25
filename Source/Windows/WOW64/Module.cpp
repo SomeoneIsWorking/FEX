@@ -441,11 +441,18 @@ void UnlockJITContext() {
   CHPE_V2_CPU_AREA_INFO* CpuArea = GetTLS().CpuArea();
   CpuArea->InSimulation = 0;
   if (*CpuArea->SuspendDoorbell) {
+    volatile bool Continued = false;
     CONTEXT ResumeContext;
     RtlCaptureContext(&ResumeContext);
-    if (*CpuArea->SuspendDoorbell) {
+    if (!Continued) {
+      // A pending suspend happens in NtContinue.
+      Continued = true;
+      *CpuArea->SuspendDoorbell = 0;
       NtContinue(&ResumeContext, FALSE);
     }
+
+    // Other processes may have changed our code.
+    Wow64ProcessPendingCrossProcessItems();
   }
 }
 
@@ -556,7 +563,12 @@ public:
   }
 
   void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {
+    std::scoped_lock Lock(ThreadCreationMutex);
     InvalidationTracker->InvalidateAlignedInterval(Start, Length, false);
+  }
+
+  bool MustValidateGuestCode(uint64_t Address) override {
+    return InvalidationTracker->IsWriteTrapDisabled(Address);
   }
 
   void MarkOvercommitRange(uint64_t Start, uint64_t Length) override {
@@ -843,9 +855,11 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
     {
       std::scoped_lock Lock(ThreadCreationMutex);
       FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSMCCount, 1);
-      if (InvalidationTracker->HandleRWXAccessViolation(Thread, Context->Pc, FaultAddress)) {
+      if (Exception->ExceptionInformation[0] == EXCEPTION_WRITE_FAULT &&
+          InvalidationTracker->HandleRWXAccessViolation(Thread, Context->Pc, FaultAddress)) {
         if (CTX->IsAddressInCodeBuffer(Thread, Context->Pc) && !CTX->IsCurrentBlockSingleInst(Thread) &&
-            CTX->IsAddressInCurrentBlock(Thread, FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE)) {
+            CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(InvalidationTracker->GetTrapGranularity() - 1),
+                                        InvalidationTracker->GetTrapGranularity())) {
           Context::ReconstructThreadState(Context);
           LogMan::Msg::DFmt("Handled inline self-modifying code: pc: {:X} rip: {:X} fault: {:X}", Context->Pc,
                             Thread->CurrentFrame->State.rip, FaultAddress);
@@ -891,6 +905,12 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
   BOOL FirstChance = TRUE;
   EXCEPTION_RECORD GuestException =
     FEX::Windows::HandleGuestException(Fault, *Exception, WowContext->Eip, WowContext->Eax, WowContext->Ecx, FirstChance);
+  if (GuestException.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && GuestException.ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT) {
+    std::scoped_lock Lock(ThreadCreationMutex);
+    if (InvalidationTracker->ConsumeGuardPage(GuestBase + GuestException.ExceptionInformation[1])) {
+      GuestException.ExceptionCode = STATUS_GUARD_PAGE_VIOLATION;
+    }
+  }
   if (GuestException.ExceptionCode == EXCEPTION_SINGLE_STEP) {
     WowContext->EFlags &= ~(1 << FEXCore::X86State::RFLAG_TF_RAW_LOC);
   }

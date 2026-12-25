@@ -7,13 +7,37 @@
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include "InvalidationTracker.h"
+#include <atomic>
 #include <windef.h>
+#define __WINESRC__
 #include <winternl.h>
 
 namespace FEX::Windows {
+// Returns the size of a host page if Wine can trap writes for us, or zero if it can't.
+static uint64_t SetWineWriteTrap(uint64_t Address, uint64_t Size, bool Trap, bool* Writable = nullptr) {
+  MEMORY_RANGE_ENTRY Range {reinterpret_cast<void*>(Address), static_cast<SIZE_T>(Size)};
+  MEMORY_WINE_WRITE_TRAP Info {.Trap = Trap};
+  if (NtSetInformationVirtualMemory(NtCurrentProcess(), VmWineWriteTrapInformation, 1, &Range, &Info, sizeof(Info))) {
+    return 0;
+  }
+  if (Writable) {
+    *Writable = Info.Writable;
+  }
+  return Info.Granularity;
+}
+
+static uint64_t QueryTrapGranularity() {
+  // Any memory of our own will do to ask, nothing is trapped in it.
+  uint64_t Probe {};
+  const auto HostPageSize = SetWineWriteTrap(reinterpret_cast<uint64_t>(&Probe), 1, false);
+  // With pages of the same size, the protections do the job.
+  return HostPageSize > FEXCore::Utils::FEX_PAGE_SIZE ? HostPageSize : FEXCore::Utils::FEX_PAGE_SIZE;
+}
+
 InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX, const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads)
   : CTX {CTX}
-  , Threads {Threads} {
+  , Threads {Threads}
+  , TrapGranularity {QueryTrapGranularity()} {
   FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
   SMCDetectionDisabled = (SMCChecks == FEXCore::Config::CONFIG_SMC_NONE);
 
@@ -31,11 +55,12 @@ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX, const s
 }
 
 static bool ProtHasExec(ULONG Prot) {
-  return (Prot & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+  // Code in a guard page can't be read, running it raises the guard's exception instead.
+  return !(Prot & PAGE_GUARD) && (Prot & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
 static bool ProtIsReadable(ULONG Prot) {
-  return (Prot & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+  return !(Prot & PAGE_GUARD) && (Prot & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
                   PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
@@ -189,6 +214,7 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
     std::unique_lock Lock(IntervalsLock);
     XIntervals.Remove({SectionBase, SectionBase + SectionSize});
     RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
+    ForgetTrapHits(SectionBase, SectionBase + SectionSize);
   }
 
   return {SectionBase, SectionSize};
@@ -209,6 +235,7 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
     std::unique_lock Lock(IntervalsLock);
     XIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
     RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+    ForgetTrapHits(AlignedBase, AlignedBase + AlignedSize);
   }
 }
 
@@ -216,27 +243,73 @@ void InvalidationTracker::ReprotectRWXIntervals(uint64_t Address, uint64_t Size)
   ProtectRWXIntervalsInternal(Address, Size, false);
 }
 
+bool InvalidationTracker::IsWriteTrapDisabled(uint64_t Address) {
+  if (!HasUntrappedIntervals.load(std::memory_order_acquire)) {
+    return false;
+  }
+  std::shared_lock Lock(IntervalsLock);
+  return UntrappedIntervals.Query(Address).Enclosed;
+}
+
+void InvalidationTracker::CountTrapHit(uint64_t TrapBase) {
+  // A hit costs about 30us, mostly in the exception and compiling the code again. At this rate it takes a seventh of the
+  // time or more, while a JIT that fills a page with new functions stays far below.
+  constexpr uint32_t MaxHits = 1000;
+  constexpr uint64_t Window = 200 * 10'000; // in 100ns
+
+  std::unique_lock Lock(IntervalsLock);
+  auto& Hits = TrapHitCounts[TrapBase];
+  LARGE_INTEGER Time;
+  NtQuerySystemTime(&Time);
+  const uint64_t Now = Time.QuadPart;
+  if (!Hits.Count || Now - Hits.WindowStart > Window) {
+    Hits = {.WindowStart = Now, .Count = 0};
+  }
+
+  if (++Hits.Count == MaxHits) {
+    LogMan::Msg::DFmt("Code at {:X} checks itself from now on", TrapBase);
+    UntrappedIntervals.Insert({TrapBase, TrapBase + TrapGranularity});
+    HasUntrappedIntervals.store(true, std::memory_order_release);
+  }
+}
+
+void InvalidationTracker::ForgetTrapHits(uint64_t Start, uint64_t End) {
+  // NOTE: This assumes IntervalsLock is held by the caller
+  UntrappedIntervals.Remove({Start, End});
+  std::erase_if(TrapHitCounts, [&](const auto& Entry) { return Entry.first >= Start && Entry.first < End; });
+}
+
 bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc, uint64_t FaultAddress) {
-  const auto [NeedsInvalidate, UntrapProt] = [&](uint64_t Address) -> std::pair<bool, ULONG> {
+  const uint64_t TrapBase = FaultAddress & ~(TrapGranularity - 1);
+  const auto [NeedsInvalidate, UntrapProt] = [&]() -> std::pair<bool, ULONG> {
     std::shared_lock Lock(IntervalsLock);
-    if (!RWXIntervals.Query(Address).Enclosed) {
+    // The write can be to data that shares a host page with code.
+    if (!RWXIntervals.Intersect({TrapBase, TrapBase + TrapGranularity})) {
       return {false, 0};
     }
-    return {true, GetUntrapProt(Address)};
-  }(FaultAddress);
+    return {true, GetUntrapProt(FaultAddress)};
+  }();
 
   if (NeedsInvalidate) {
     // IntervalsLock cannot be held during invalidation
     {
       std::scoped_lock Lock(CTX.GetCodeInvalidationMutex());
 
-      InvalidateIntervalInternalLocked(FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE);
+      CountTrapHit(TrapBase);
+      InvalidateIntervalInternalLocked(TrapBase, TrapGranularity);
 
       // Invalidate, then unprotect the faulting page with the compilation lock held to ensure that any racing invalidations are not dropped.
-      ULONG TmpProt;
-      void* TmpAddress = reinterpret_cast<void*>(FaultAddress);
-      SIZE_T TmpSize = 1;
-      NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, UntrapProt, &TmpProt);
+      if (TrapGranularity > FEXCore::Utils::FEX_PAGE_SIZE) {
+        bool Writable {};
+        if (!SetWineWriteTrap(FaultAddress, 1, false, &Writable) || !Writable) {
+          return false;
+        }
+      } else {
+        ULONG TmpProt;
+        void* TmpAddress = reinterpret_cast<void*>(FaultAddress);
+        SIZE_T TmpSize = 1;
+        NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, UntrapProt, &TmpProt);
+      }
     }
     DetectMonoBackpatcherBlock(Thread, HostPc);
     return true;
@@ -244,11 +317,46 @@ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThread
   return false;
 }
 
+bool InvalidationTracker::ConsumeGuardPage(uint64_t Address) {
+  MEMORY_BASIC_INFORMATION Info;
+  if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address), MemoryBasicInformation, &Info, sizeof(Info), nullptr) ||
+      Info.State != MEM_COMMIT || !(Info.Protect & PAGE_GUARD)) {
+    return false;
+  }
+
+  void* TmpAddress = reinterpret_cast<void*>(Address);
+  SIZE_T TmpSize = 1;
+  ULONG TmpProt;
+  NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, Info.Protect & ~PAGE_GUARD, &TmpProt);
+  HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(TmpAddress), TmpSize, Info.Protect & ~PAGE_GUARD);
+  return true;
+}
+
 bool InvalidationTracker::BeginUntrackedWriteLocked(uint64_t Address, uint64_t Size) {
   return ProtectRWXIntervalsInternal(Address, Size, true);
 }
 
+void InvalidationTracker::AddUntrackedInterval(uint64_t Address) {
+  MEMORY_BASIC_INFORMATION Info;
+  if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address), MemoryBasicInformation, &Info, sizeof(Info), nullptr) ||
+      Info.State != MEM_COMMIT || !ProtHasExec(Info.Protect)) {
+    return;
+  }
+
+  const auto Base = reinterpret_cast<uint64_t>(Info.BaseAddress);
+  std::unique_lock Lock(IntervalsLock);
+  XIntervals.Insert({Base, Base + Info.RegionSize});
+  if (ProtIsWritable(Info.Protect)) {
+    RWXIntervals.Insert({Base, Base + Info.RegionSize});
+  }
+}
+
 FEXCore::HLE::ExecutableRangeInfo InvalidationTracker::QueryExecutableRange(uint64_t Address) {
+  if (std::shared_lock Lock(IntervalsLock); !XIntervals.Query(Address).Enclosed) {
+    Lock.unlock();
+    AddUntrackedInterval(Address);
+  }
+
   std::shared_lock Lock(IntervalsLock);
   const auto XResult = XIntervals.Query(Address);
   if (!XResult.Enclosed) {
@@ -302,10 +410,7 @@ void InvalidationTracker::DisableSMCDetection() {
   do {
     Query = RWXIntervals.Query(Address);
     if (Query.Enclosed) {
-      void* TmpAddress = reinterpret_cast<void*>(Address);
-      SIZE_T TmpSize = static_cast<SIZE_T>(Query.Size);
-      ULONG TmpProt;
-      NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, GetUntrapProt(Address), &TmpProt);
+      SetWriteTrap(Address, Query.Size, false);
     }
     Address += Query.Size;
   } while (Query.Size);
@@ -325,6 +430,22 @@ ULONG InvalidationTracker::GetUntrapProt(uint64_t Address) const {
   return PAGE_EXECUTE_READWRITE;
 }
 
+void InvalidationTracker::SetWriteTrap(uint64_t Address, uint64_t Size, bool Trap) {
+  if (Trap && UntrappedIntervals.Query(Address).Enclosed) {
+    return;
+  }
+
+  if (TrapGranularity > FEXCore::Utils::FEX_PAGE_SIZE) {
+    SetWineWriteTrap(Address, Size, Trap);
+    return;
+  }
+
+  void* TmpAddress = reinterpret_cast<void*>(Address);
+  SIZE_T TmpSize = static_cast<SIZE_T>(Size);
+  ULONG TmpProt;
+  NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, Trap ? GetTrapProt(Address) : GetUntrapProt(Address), &TmpProt);
+}
+
 void InvalidationTracker::InvalidateIntervalInternal(uint64_t Address, uint64_t Size) {
   std::scoped_lock CodeLock(CTX.GetCodeInvalidationMutex());
   InvalidateIntervalInternalLocked(Address, Size);
@@ -334,7 +455,11 @@ void InvalidationTracker::InvalidateIntervalInternalLocked(uint64_t Address, uin
   // NOTE: This assumes CodeInvalidationMutex is locked by the caller
   CTX.InvalidateCodeBuffersCodeRange(Address, Size);
   for (auto Thread : Threads) {
-    CTX.InvalidateThreadCachedCodeRange(Thread.second, Address, Size);
+    if (CTX.InvalidateThreadCachedCodeRange(Thread.second, Address, Size) && Thread.first != GetCurrentThreadId()) {
+      // The thread can be in a loop that never looks a block up again. Have it leave through the check for a suspend at the next
+      // block or back-edge, it finds nobody suspending it and continues from the dispatcher.
+      std::atomic_ref(Thread.second->CurrentFrame->SuspendDoorbell).store(1, std::memory_order_release);
+    }
   }
 }
 
@@ -360,10 +485,7 @@ bool InvalidationTracker::ProtectRWXIntervalsInternal(uint64_t Address, uint64_t
         }
         HitRWXInterval = true;
       }
-      void* TmpAddress = reinterpret_cast<void*>(Address);
-      SIZE_T TmpSize = static_cast<SIZE_T>(std::min(End, Address + Query.Size) - Address);
-      ULONG TmpProt;
-      NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, ForWriteLocked ? GetUntrapProt(Address) : GetTrapProt(Address), &TmpProt);
+      SetWriteTrap(Address, std::min(End, Address + Query.Size) - Address, !ForWriteLocked);
     } else if (!Query.Size) {
       // No more regions past `Address` in the interval list
       break;

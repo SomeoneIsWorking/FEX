@@ -485,6 +485,23 @@ typedef enum _MEMORY_INFORMATION_CLASS {
   MemoryFexStatsShm = 2000,
 } MEMORY_INFORMATION_CLASS;
 
+#ifdef __WINESRC__
+typedef enum _VIRTUAL_MEMORY_INFORMATION_CLASS {
+  VmWineWriteTrapInformation = 1000,
+} VIRTUAL_MEMORY_INFORMATION_CLASS;
+
+typedef struct _MEMORY_RANGE_ENTRY {
+  PVOID VirtualAddress;
+  SIZE_T NumberOfBytes;
+} MEMORY_RANGE_ENTRY, *PMEMORY_RANGE_ENTRY;
+
+typedef struct _MEMORY_WINE_WRITE_TRAP {
+  ULONG Trap;        // in: set the trap or lift it
+  ULONG Granularity; // out: size of a host page, a trap is lifted for all of it
+  ULONG Writable;    // out: whether all of the range can be written now
+} MEMORY_WINE_WRITE_TRAP;
+#endif
+
 #define SystemEmulationBasicInformation (SYSTEM_INFORMATION_CLASS)62
 
 #define MEM_EXECUTE_OPTION_DISABLE 0x01
@@ -556,6 +573,9 @@ NTSTATUS WINAPI NtQueryVirtualMemory(HANDLE, LPCVOID, MEMORY_INFORMATION_CLASS, 
 NTSTATUS WINAPI NtRaiseException(EXCEPTION_RECORD*, CONTEXT*, BOOL);
 NTSTATUS WINAPI NtReadFile(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
 NTSTATUS WINAPI NtSetContextThread(HANDLE, const CONTEXT*);
+#ifdef __WINESRC__
+NTSTATUS WINAPI NtSetInformationVirtualMemory(HANDLE, VIRTUAL_MEMORY_INFORMATION_CLASS, ULONG_PTR, PMEMORY_RANGE_ENTRY, PVOID, ULONG);
+#endif
 NTSTATUS WINAPI NtSuspendThread(HANDLE, PULONG);
 NTSTATUS WINAPI NtTerminateProcess(HANDLE, LONG);
 NTSTATUS WINAPI NtTerminateThread(HANDLE, LONG);
