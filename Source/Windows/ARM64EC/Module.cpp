@@ -39,6 +39,7 @@ $end_info$
 #include "Common/InvalidationTracker.h"
 #include "Common/Threads.h"
 #include "Common/OvercommitTracker.h"
+#include "Common/SharedDataPage.h"
 #include "Common/TSOHandlerConfig.h"
 #include "Common/CPUFeatures.h"
 #include "Common/Logging.h"
@@ -150,6 +151,7 @@ std::optional<FEX::Windows::InvalidationTracker> InvalidationTracker;
 std::optional<FEX::Windows::CPUFeatures> CPUFeatures;
 std::optional<FEX::Windows::OvercommitTracker> OvercommitTracker;
 std::optional<FEX::Windows::ImageTracker> ImageTracker;
+uint64_t UserSharedData = FEX::Windows::SharedDataPage::GuestPage;
 
 std::recursive_mutex ThreadCreationMutex;
 // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
@@ -830,6 +832,10 @@ NTSTATUS ProcessInit() {
 
   CTX->SetSignalDelegator(SignalDelegator.get());
   CTX->SetSyscallHandler(SyscallHandler.get());
+  UserSharedData = FEX::Windows::SharedDataPage::QueryHostPage(NtDll);
+  if (UserSharedData != FEX::Windows::SharedDataPage::GuestPage) {
+    CTX->SetMovedPage(FEX::Windows::SharedDataPage::GuestPage, UserSharedData);
+  }
   CTX->InitCore();
   Exception::HandlerConfig.emplace(*CTX);
   InvalidationTracker.emplace(*CTX, Threads);
@@ -893,6 +899,12 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
 
     if (FEX::Windows::JITGuardPage::HandleJITGuardPage(Thread, reinterpret_cast<void*>(FaultAddress), NativeContext->X,
                                                        reinterpret_cast<__uint128_t*>(NativeContext->V), &NativeContext->Pc)) {
+      return true;
+    }
+
+    if (Exception->ExceptionInformation[0] == EXCEPTION_READ_FAULT &&
+        FEX::Windows::SharedDataPage::HandleLoad(UserSharedData, FaultAddress, NativeContext->X,
+                                                 reinterpret_cast<__uint128_t*>(NativeContext->V), &NativeContext->Pc)) {
       return true;
     }
 

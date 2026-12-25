@@ -232,10 +232,17 @@ public:
   // Host address of a guest address.
   Ref GuestAddress(Ref Addr) {
     const uint64_t Base = CTX->Config.GuestBase;
-    if (!Base || Addr == InvalidNode) {
+    if (Addr == InvalidNode) {
       return Addr;
     }
     uint64_t Value {};
+    if (!Base) {
+      if (CTX->Config.MovedPageHost && IsValueConstant(WrapNode(Addr), &Value) &&
+          Value - CTX->Config.MovedPageGuest < FEXCore::Utils::FEX_PAGE_SIZE) {
+        return Constant(Value - CTX->Config.MovedPageGuest + CTX->Config.MovedPageHost);
+      }
+      return Addr;
+    }
     if (IsValueConstant(WrapNode(Addr), &Value)) {
       return Constant(CTX->WrapGuestRIP32(Value));
     }

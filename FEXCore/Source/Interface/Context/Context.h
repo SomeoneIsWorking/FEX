@@ -144,6 +144,12 @@ public:
     Config.GuestBase = Base;
   }
 
+  void SetMovedPage(uint64_t GuestPage, uint64_t HostPage) override {
+    LOGMAN_THROW_A_FMT(Config.Is64BitMode, "Only a 64-bit guest can have a moved page");
+    Config.MovedPageGuest = GuestPage;
+    Config.MovedPageHost = HostPage;
+  }
+
   // The full RIP of a 32-bit guest's EIP, wrapped at 4GB.
   uint64_t WrapGuestRIP32(uint64_t RIP) const {
     return Config.GuestBase | (RIP & 0xFFFF'FFFFULL);
@@ -357,6 +363,9 @@ public:
     uint64_t VirtualMemSize {1ULL << 36};
     // Host address of a 32-bit guest's address zero.
     uint64_t GuestBase {};
+    // A guest page that is somewhere else in the host's address space. Both zero without one.
+    uint64_t MovedPageGuest {};
+    uint64_t MovedPageHost {};
     uint64_t TSCScale = 0;
 
     // Used if the JIT needs to have its interrupt fault code emitted.

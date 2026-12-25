@@ -77,6 +77,13 @@ public:
   FEX_DEFAULT_VISIBILITY virtual void SetGuestBase(uint64_t Base) = 0;
 
   /**
+   * @brief Has a 64-bit guest's accesses to the page at GuestPage go to HostPage, where the address is known at compile time.
+   *
+   * Call before InitCore. For a page with a fixed address that the host can't map. Other accesses fault, for the frontend to handle.
+   */
+  FEX_DEFAULT_VISIBILITY virtual void SetMovedPage(uint64_t GuestPage, uint64_t HostPage) = 0;
+
+  /**
    * @brief Executes the supplied thread context on the current thread until a return is requested
    */
   FEX_DEFAULT_VISIBILITY virtual void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) = 0;

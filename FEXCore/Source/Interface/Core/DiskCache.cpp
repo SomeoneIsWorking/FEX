@@ -404,6 +404,9 @@ namespace DiskCache {
     if (CTX->Config.GuestBase) {
       SerializedConfig += fextl::fmt::format("GuestBase={:x}", CTX->Config.GuestBase);
     }
+    if (CTX->Config.MovedPageHost) {
+      SerializedConfig += fextl::fmt::format("MovedPage={:x}:{:x}", CTX->Config.MovedPageGuest, CTX->Config.MovedPageHost);
+    }
 
     const auto HostFeatureHash = CTX->HostFeatures.HashForCaching();
 
