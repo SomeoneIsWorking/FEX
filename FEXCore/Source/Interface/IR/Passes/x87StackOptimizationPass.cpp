@@ -29,6 +29,9 @@
 // to the stack in a previous block, we move onto the slow path which loads and stores values to the stack
 // registers.
 // Once in a slow path, we won't return to the fast pass until the beginning of the following block.
+//
+// A value can be held as a host float (Interface/Core/X87Values.h) as well as in 80 bits, and is converted when it is
+// first needed the other way: arithmetic wants host floats at a precision of 24 or 53 bits, the context 80 bits.
 
 namespace FEXCore::IR {
 
@@ -90,6 +93,10 @@ public:
 
   const StackSlotEntry& top(size_t Offset = 0) const {
     return buffer[Offset];
+  }
+
+  T& at(size_t Offset) {
+    return buffer[Offset].Value;
   }
 
   void setTop(const T& Value, size_t Offset = 0) {
@@ -260,8 +267,9 @@ private:
   // Depending on the type of Op64, we might need to pass a couple of extra constant arguments, this happens
   // when VFOp64 is true.
   void HandleUnop(IROps Op64, bool VFOp64, IROps Op80);
+  struct StackMemberInfo;
   void HandleBinopValue(IROps Op64, bool VFOp64, IROps Op80, uint8_t DestStackOffset, bool MarkDestValid, uint8_t StackOffset,
-                        Ref ValueNode, bool Reverse = false);
+                        StackMemberInfo& Operand, bool Reverse = false);
   void HandleBinopStack(IROps Op64, bool VFOp64, IROps Op80, uint8_t DestStackOffset, uint8_t StackOffset1, uint8_t StackOffset2,
                         bool Reverse = false);
 
@@ -269,8 +277,9 @@ private:
   /// Set the valid tag for Value as valid (if Valid is true), or invalid (if Valid is false).
   void SetX87ValidTag(uint8_t Offset, bool Valid);
   // Generates slow code to load/store a value from an offset from the top of the stack
+  StackMemberInfo& StackValueAtOffset_Slow(uint8_t Offset);
   Ref LoadStackValueAtOffset_Slow(uint8_t Offset = 0);
-  void StoreStackValueAtOffset_Slow(Ref Value, uint8_t Offset = 0, bool SetValid = true);
+  void StoreStackValueAtOffset_Slow(const StackMemberInfo& Value, uint8_t Offset = 0, bool SetValid = true);
   // Update Top value in slow path for a pop
   void UpdateTopForPop_Slow(bool InvalidateTag = true);
   void UpdateTopForPush_Slow();
@@ -298,6 +307,19 @@ private:
       , Source({Size, Source}) {}
     Ref StackDataNode {}; // Reference to the data in the Stack.
                           // This is the source data node in the stack format, possibly converted to 64/80 bits.
+                          // Null as long as nothing asked for that format of a value held as one of the two below.
+    Ref Host {};          // The value as a host float
+    OpSize HostSize {};
+    bool Tagged {};    // Whether Host can be a tag
+    uint16_t Slots {}; // The slots a tag in Host can name
+    bool Wide {};      // Likely to need all 64 bits, so not worth trying as a host float
+    Ref Integer {};    // The value as a signed integer
+    OpSize IntegerSize {};
+
+    bool IsEmpty() const {
+      return !StackDataNode && !Host && !Integer;
+    }
+
     struct StackMemberData final {
       OpSize Size;
       Ref Node;
@@ -322,10 +344,49 @@ private:
   void InvalidateCaches();
   void InvalidateCachedRegs();
 
+  // The stack format of the block's arithmetic
+  enum class ValueFormat {
+    Reduced, // Doubles, unchecked
+    F80,
+    Float,
+    Double,
+  };
+  ValueFormat Format = ValueFormat::F80;
+
+  bool ComputesOnHost() const {
+    return Format == ValueFormat::Float || Format == ValueFormat::Double;
+  }
+  OpSize HostResultSize() const {
+    return Format == ValueFormat::Float ? OpSize::i32Bit : OpSize::i64Bit;
+  }
+  bool CanBeHost(const StackMemberInfo& Value) const {
+    return !ReducedPrecisionMode && (Value.Host || (ComputesOnHost() && !Value.Wide));
+  }
+
+  StackMemberInfo& StackValue(uint8_t Offset);
+  StackMemberInfo DescribeSource(const IRListView& IR, Ref Node);
+  Ref GetStackFormat(StackMemberInfo& Value);
+  Ref GetHost(StackMemberInfo& Value, uint16_t PinnedSlots = 0);
+  uint8_t AllocateSlot(uint16_t PinnedSlots);
+  Ref ConstantHost(OpSize Size, uint64_t Bits);
+  StackMemberInfo HostResult(Ref Host, OpSize Size, uint16_t Slots) const;
+  StackMemberInfo Compute(IROps Op80, StackMemberInfo& A, StackMemberInfo& B);
+  Ref Compare(StackMemberInfo& A, StackMemberInfo& B);
+  Ref ToInteger(OpSize Size, bool Truncate);
+
+  // Both read modes that the block itself can change
+  Ref GetModes();
+  Ref GetMayFlush();
+  void InvalidateModesIfWritten(const IROp_Header* IROp);
+  Ref ModesCache {};
+  Ref MayFlushCache {};
+  // A memory copy leaves a signalling NaN as it was; after a change of the control word it is quieted as a load does
+  bool CopiesMemory = true;
+
   // Path Migration helper management
   std::optional<StackMemberInfo> MigrateToSlowPath_IfInvalid(uint8_t Offset = 0);
   Ref LoadStackValue(uint8_t Offset = 0);
-  void StoreStackValue(Ref Value, uint8_t Offset = 0, bool SetValid = false);
+  void StoreStackValue(const StackMemberInfo& Value, uint8_t Offset = 0, bool SetValid = false);
   void StackPop();
 
   // Cache for Constants
@@ -345,7 +406,7 @@ private:
   Ref FTWCached {};
   std::array<Ref, 8> TopOffsetCache {};
   std::array<Ref, 8> TopOffsetAddressCache {};
-  std::array<Ref, 8> TopValueCache {};
+  std::array<StackMemberInfo, 8> TopValueCache {};
   std::array<StackSlot, 8> TopValidCache {};
 
   // Are we on the slow path?
@@ -372,7 +433,7 @@ inline void X87StackOptimization::InvalidateCachedRegs() {
   FTWCached = {};
   TopOffsetCache.fill(nullptr);
   TopOffsetAddressCache.fill(nullptr);
-  TopValueCache.fill(nullptr);
+  TopValueCache.fill({});
   TopValidCache.fill(StackSlot::UNUSED);
 }
 
@@ -380,6 +441,9 @@ inline void X87StackOptimization::Reset() {
   SlowPath = false;
   StackData.clear();
   InvalidateCaches();
+  ModesCache = {};
+  MayFlushCache = {};
+  CopiesMemory = true;
 }
 
 inline Ref X87StackOptimization::GetConstant(ssize_t Offset) {
@@ -468,16 +532,21 @@ inline Ref X87StackOptimization::GetX87ValidTag_Slow(uint8_t Offset) {
   }
 }
 
-inline Ref X87StackOptimization::LoadStackValueAtOffset_Slow(uint8_t Offset) {
+inline X87StackOptimization::StackMemberInfo& X87StackOptimization::StackValueAtOffset_Slow(uint8_t Offset) {
   OrderedNode* TopOffsetAddress = GetOffsetTopAddressWithCache_Slow(Offset);
   auto Size = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
-  if (!TopValueCache[Offset]) {
-    TopValueCache[Offset] = IREmit->_LoadMemFPR(Size, TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size, MemOffsetType::SXTX, 1);
+  if (TopValueCache[Offset].IsEmpty()) {
+    TopValueCache[Offset] =
+      StackMemberInfo {IREmit->_LoadMemFPR(Size, TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size, MemOffsetType::SXTX, 1)};
   }
   return TopValueCache[Offset];
 }
 
-inline void X87StackOptimization::StoreStackValueAtOffset_Slow(Ref Value, uint8_t Offset, bool SetValid) {
+inline Ref X87StackOptimization::LoadStackValueAtOffset_Slow(uint8_t Offset) {
+  return GetStackFormat(StackValueAtOffset_Slow(Offset));
+}
+
+inline void X87StackOptimization::StoreStackValueAtOffset_Slow(const StackMemberInfo& Value, uint8_t Offset, bool SetValid) {
   TopValueCache[Offset] = Value;
   FlushValuesPending[Offset] = true;
   // mark it valid
@@ -500,16 +569,22 @@ inline std::optional<X87StackOptimization::StackMemberInfo> X87StackOptimization
   return {};
 }
 
-inline Ref X87StackOptimization::LoadStackValue(uint8_t Offset) {
-  const auto& StackValue = MigrateToSlowPath_IfInvalid(Offset);
-  return SlowPath ? LoadStackValueAtOffset_Slow(Offset) : StackValue->StackDataNode;
+// The value itself, for an operation that reads it in whichever format; moves to the slow path if it has to.
+// Asking for a second one can move the first.
+inline X87StackOptimization::StackMemberInfo& X87StackOptimization::StackValue(uint8_t Offset) {
+  MigrateToSlowPathIf(!SlowPath && !StackData.isValid(Offset));
+  return SlowPath ? StackValueAtOffset_Slow(Offset) : StackData.at(Offset);
 }
 
-inline void X87StackOptimization::StoreStackValue(Ref Value, uint8_t Offset, bool SetValid) {
+inline Ref X87StackOptimization::LoadStackValue(uint8_t Offset) {
+  return GetStackFormat(StackValue(Offset));
+}
+
+inline void X87StackOptimization::StoreStackValue(const StackMemberInfo& Value, uint8_t Offset, bool SetValid) {
   if (SlowPath) {
     StoreStackValueAtOffset_Slow(Value, Offset, SetValid);
   } else {
-    StackData.setTop(StackMemberInfo {Value}, Offset);
+    StackData.setTop(Value, Offset);
   }
 }
 
@@ -521,32 +596,281 @@ inline void X87StackOptimization::StackPop() {
   }
 }
 
+// What is known of an 80-bit node: a converted float or integer is worked on as it was
+X87StackOptimization::StackMemberInfo X87StackOptimization::DescribeSource(const IRListView& IR, Ref Node) {
+  if (ReducedPrecisionMode) {
+    return {Node};
+  }
+
+  StackMemberInfo Value {};
+  const auto* IROp = IR.GetOp<IROp_Header>(Node);
+  switch (IROp->Op) {
+  case OP_F80CVTTO: {
+    const auto* Op = IROp->C<IROp_F80CVTTo>();
+    Value.Host = IR.GetNode(Op->X80Src);
+    Value.HostSize = Op->SrcSize;
+    return Value;
+  }
+  case OP_F80CVTTOINT: {
+    const auto* Op = IROp->C<IROp_F80CVTToInt>();
+    Value.Integer = IR.GetNode(Op->Src);
+    Value.IntegerSize = Op->SrcSize;
+    return Value;
+  }
+  case OP_F80FROMINT: {
+    const auto* Op = IROp->C<IROp_F80FromInt>();
+    Value.Integer = IR.GetNode(Op->Src);
+    Value.IntegerSize = Op->SrcSize;
+    return Value;
+  }
+  case OP_LOADNAMEDVECTORCONSTANT: {
+    const auto Constant = IROp->C<IROp_LoadNamedVectorConstant>()->Constant;
+    const bool IsOne = Constant == NamedVectorConstant::NAMED_VECTOR_X87_ONE;
+    if (IsOne || Constant == NamedVectorConstant::NAMED_VECTOR_ZERO) {
+      if (ComputesOnHost()) {
+        const auto Size = HostResultSize();
+        Value = HostResult(ConstantHost(Size, !IsOne ? 0 : Size == OpSize::i32Bit ? 0x3F80'0000 : 0x3FF0'0000'0000'0000), Size, 0);
+      }
+    } else {
+      Value.Wide = true;
+    }
+    break;
+  }
+  default: break;
+  }
+  Value.StackDataNode = Node;
+  return Value;
+}
+
+inline Ref X87StackOptimization::ConstantHost(OpSize Size, uint64_t Bits) {
+  return IREmit->_VCastFromGPR(Size, Size, GetConstant(Bits));
+}
+
+inline X87StackOptimization::StackMemberInfo X87StackOptimization::HostResult(Ref Host, OpSize Size, uint16_t Slots) const {
+  StackMemberInfo Value {};
+  Value.Host = Host;
+  Value.HostSize = Size;
+  Value.Tagged = true;
+  Value.Slots = Slots;
+  return Value;
+}
+
+Ref X87StackOptimization::GetStackFormat(StackMemberInfo& Value) {
+  if (!Value.StackDataNode) {
+    if (Value.Integer) {
+      Value.StackDataNode = IREmit->_F80FromInt(Value.Integer, Value.IntegerSize);
+    } else {
+      Value.StackDataNode = IREmit->_X87Box(Value.Host, Value.HostSize, Value.Tagged);
+    }
+  }
+  return Value.StackDataNode;
+}
+
+Ref X87StackOptimization::GetHost(StackMemberInfo& Value, uint16_t PinnedSlots) {
+  if (Value.Host) {
+    return Value.Host;
+  }
+  Value.Tagged = true;
+  if (Value.Integer) {
+    // Only an integer of 64 bits can be more than a double holds
+    const bool NeedsSlot = Value.IntegerSize == OpSize::i64Bit;
+    const uint8_t Slot = NeedsSlot ? AllocateSlot(PinnedSlots) : 0;
+    Value.HostSize = OpSize::i64Bit;
+    Value.Host = IREmit->_X87FromInt(Value.Integer, Value.IntegerSize, Slot);
+    Value.Slots = NeedsSlot ? 1U << Slot : 0;
+  } else {
+    const uint8_t Slot = AllocateSlot(PinnedSlots);
+    Value.HostSize = HostResultSize();
+    Value.Host = IREmit->_X87Unbox(Value.HostSize, Value.StackDataNode, Slot);
+    Value.Slots = 1U << Slot;
+  }
+  return Value.Host;
+}
+
+// A slot no value on the stack can name
+uint8_t X87StackOptimization::AllocateSlot(uint16_t PinnedSlots) {
+  const auto ForEach = [this](auto&& Function) {
+    if (SlowPath) {
+      for (auto& Value : TopValueCache) {
+        Function(Value);
+      }
+    } else {
+      for (size_t i = 0; i < StackData.size; i++) {
+        if (StackData.isValid(i)) {
+          Function(StackData.at(i));
+        }
+      }
+    }
+  };
+  const auto GetFree = [&] {
+    uint16_t Used = PinnedSlots;
+    ForEach([&](const StackMemberInfo& Value) { Used |= Value.Slots; });
+    return static_cast<uint16_t>(~Used);
+  };
+  static_assert(Core::CpuStateFrame::NUM_X87_SLOTS == 16);
+
+  auto Free = GetFree();
+  if (!Free) {
+    // Eight values with a slot each always leave some
+    ForEach([&](StackMemberInfo& Value) {
+      if (std::popcount(Value.Slots) > 1 && !(Value.Slots & PinnedSlots)) {
+        Value = StackMemberInfo {GetStackFormat(Value)};
+      }
+    });
+    Free = GetFree();
+  }
+  LOGMAN_THROW_A_FMT(Free != 0, "Out of x87 slots");
+  return std::countr_zero(Free);
+}
+
+inline Ref X87StackOptimization::GetModes() {
+  if (!ModesCache) {
+    ModesCache = IREmit->_X87Modes(Format == ValueFormat::Float ? 0 : Format == ValueFormat::Double ? 2 : 0xFF);
+  }
+  return ModesCache;
+}
+
+inline Ref X87StackOptimization::GetMayFlush() {
+  if (!MayFlushCache) {
+    MayFlushCache = IREmit->_X87MayFlush();
+  }
+  return MayFlushCache;
+}
+
+void X87StackOptimization::InvalidateModesIfWritten(const IROp_Header* IROp) {
+  switch (IROp->Op) {
+  case OP_STORECONTEXT:
+    if (IROp->C<IROp_StoreContext>()->Offset != offsetof(FEXCore::Core::CPUState, FCW)) {
+      return;
+    }
+    CopiesMemory = false;
+    break;
+  case OP_SETROUNDINGMODE:
+  case OP_PUSHROUNDINGMODE:
+  case OP_POPROUNDINGMODE:
+  case OP_SYSCALL:
+  case OP_THUNK: break;
+  default: return;
+  }
+  ModesCache = {};
+  MayFlushCache = {};
+}
+
+// An operation of two operands, or of one given twice. Both must be loaded and stay where they are.
+X87StackOptimization::StackMemberInfo X87StackOptimization::Compute(IROps Op80, StackMemberInfo& A, StackMemberInfo& B) {
+  const auto Handler = [&]() -> std::optional<Core::X87HandlerIndex> {
+    switch (Op80) {
+    case OP_F80ADD: return Core::X87HANDLER_ADD;
+    case OP_F80SUB: return Core::X87HANDLER_SUB;
+    case OP_F80MUL: return Core::X87HANDLER_MUL;
+    case OP_F80DIV: return Core::X87HANDLER_DIV;
+    case OP_F80SQRT: return Core::X87HANDLER_SQRT;
+    default: return std::nullopt;
+    }
+  }();
+
+  if (Handler && ComputesOnHost() && CanBeHost(A) && CanBeHost(B)) {
+    GetHost(A);
+    GetHost(B, A.Slots);
+    const auto Size = HostResultSize();
+    const auto Slot = AllocateSlot(A.Slots | B.Slots);
+
+    // A flushed operand shows in the result, except in a sum of doubles that a float's denormal can still change
+    const auto IsMemoryFloat = [](const StackMemberInfo& Value) {
+      return Value.HostSize == OpSize::i32Bit && !Value.Tagged;
+    };
+    const bool InDouble = Size == OpSize::i64Bit || A.HostSize == OpSize::i64Bit || B.HostSize == OpSize::i64Bit;
+    const bool IsSum = *Handler == Core::X87HANDLER_ADD || *Handler == Core::X87HANDLER_SUB;
+    Ref MayFlush = InDouble && IsSum && (IsMemoryFloat(A) || IsMemoryFloat(B)) ? GetMayFlush() : IREmit->Invalid();
+    Ref Modes = GetModes();
+    return HostResult(IREmit->_X87Arith(Size, A.Host, B.Host, Modes, MayFlush, *Handler, A.HostSize, A.Tagged, B.HostSize, B.Tagged, Slot),
+                      Size, 1U << Slot);
+  }
+
+  StackMemberInfo Result {};
+  Ref DataA = GetStackFormat(A);
+  if (Op80 == OP_F80SQRT) {
+    Result.StackDataNode = IREmit->_F80SQRT(DataA);
+  } else {
+    Ref DataB = GetStackFormat(B);
+    DeriveOp(Result.StackDataNode, Op80, IREmit->_F80Add(DataA, DataB));
+    Result.Wide = Op80 == OP_F80ATAN || Op80 == OP_F80FYL2X || Op80 == OP_F80FYL2XP1;
+  }
+  return Result;
+}
+
+// F80Cmp's flags
+Ref X87StackOptimization::Compare(StackMemberInfo& A, StackMemberInfo& B) {
+  if (CanBeHost(A) && CanBeHost(B)) {
+    GetHost(A);
+    GetHost(B, A.Slots);
+    Ref MayFlush = !A.Tagged || !B.Tagged ? GetMayFlush() : IREmit->Invalid();
+    return IREmit->_X87Compare(A.Host, B.Host, MayFlush, A.HostSize, A.Tagged, B.HostSize, B.Tagged);
+  }
+  Ref DataA = GetStackFormat(A);
+  Ref DataB = GetStackFormat(B);
+  return ReducedPrecisionMode ? Ref(IREmit->_FCmp(OpSize::i64Bit, DataA, DataB)) : Ref(IREmit->_F80Cmp(DataA, DataB));
+}
+
+Ref X87StackOptimization::ToInteger(OpSize Size, bool Truncate) {
+  auto& Value = StackValue(0);
+  if (CanBeHost(Value)) {
+    GetHost(Value);
+    return IREmit->_X87ToInt(Size, Value.Host, Value.HostSize, Value.Tagged, Truncate);
+  }
+
+  Ref Data = GetStackFormat(Value);
+  if (Size == OpSize::i16Bit) {
+    // F80CVTInt doesn't detect 16-bit overflow: at an exponent of 2^15 or more, special values included, it is invalid
+    constexpr uint32_t InvalidFlag = offsetof(FEXCore::Core::CPUState, flags) + FEXCore::X86State::X87FLAG_IE_LOC;
+    Ref Upper = IREmit->_VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, Data, 1);
+    Ref Exponent = IREmit->_And(OpSize::i32Bit, Upper, GetConstant(0x7fff));
+    Ref Room = IREmit->_Sub(OpSize::i32Bit, GetConstant(0x400d), Exponent);
+    Ref Overflow = IREmit->_Lshr(OpSize::i32Bit, Room, GetConstant(31));
+    // The exception flags are sticky
+    Ref Previous = IREmit->_LoadContextGPR(OpSize::i8Bit, InvalidFlag);
+    IREmit->_StoreContextGPR(OpSize::i8Bit, IREmit->_Or(OpSize::i32Bit, Previous, Overflow), InvalidFlag);
+  }
+  return IREmit->_F80CVTInt(Size, Data, Truncate);
+}
 
 void X87StackOptimization::HandleUnop(IROps Op64, bool VFOp64, IROps Op80) {
-  Ref St0 = LoadStackValue();
-  Ref Value {};
+  auto& Operand = StackValue(0);
 
   if (ReducedPrecisionMode) {
+    Ref St0 = GetStackFormat(Operand);
+    Ref Value {};
     if (VFOp64) {
       DeriveOp(Value, Op64, IREmit->_VFSqrt(OpSize::i64Bit, OpSize::i64Bit, St0));
     } else {
       DeriveOp(Value, Op64, IREmit->_F64SIN(St0));
     }
-  } else {
-    DeriveOp(Value, Op80, IREmit->_F80SQRT(St0));
+    StoreStackValue(StackMemberInfo {Value});
+    return;
   }
 
-  StoreStackValue(Value);
+  if (Op80 == OP_F80SQRT) {
+    StoreStackValue(Compute(Op80, Operand, Operand));
+    return;
+  }
+
+  StackMemberInfo Result {};
+  DeriveOp(Result.StackDataNode, Op80, IREmit->_F80SIN(GetStackFormat(Operand)));
+  Result.Wide = true;
+  StoreStackValue(Result);
 }
 
 
 void X87StackOptimization::HandleBinopValue(IROps Op64, bool VFOp64, IROps Op80, uint8_t DestStackOffset, bool MarkDestValid,
-                                            uint8_t StackOffset, Ref ValueNode, bool Reverse) {
+                                            uint8_t StackOffset, StackMemberInfo& Operand, bool Reverse) {
   LOGMAN_THROW_A_FMT(!Reverse || VFOp64, "There are no reverse operations using non VFOp64 ops");
-  auto StackNode = LoadStackValue(StackOffset);
+  auto& Value = StackValue(StackOffset);
 
-  Ref Node = {};
+  StackMemberInfo Result {};
   if (ReducedPrecisionMode) {
+    Ref StackNode = GetStackFormat(Value);
+    Ref ValueNode = GetStackFormat(Operand);
+    Ref Node = {};
     if (Reverse) {
       DeriveOp(Node, Op64, IREmit->_VFAdd(OpSize::i64Bit, OpSize::i64Bit, ValueNode, StackNode));
     } else {
@@ -556,21 +880,20 @@ void X87StackOptimization::HandleBinopValue(IROps Op64, bool VFOp64, IROps Op80,
         DeriveOp(Node, Op64, IREmit->_F64FPREM(StackNode, ValueNode));
       }
     }
+    Result = StackMemberInfo {Node};
   } else {
-    if (Reverse) {
-      DeriveOp(Node, Op80, IREmit->_F80Add(ValueNode, StackNode));
-    } else {
-      DeriveOp(Node, Op80, IREmit->_F80Add(StackNode, ValueNode));
-    }
+    Result = Reverse ? Compute(Op80, Operand, Value) : Compute(Op80, Value, Operand);
   }
 
-  StoreStackValue(Node, DestStackOffset, MarkDestValid && StackOffset != DestStackOffset);
+  StoreStackValue(Result, DestStackOffset, MarkDestValid && StackOffset != DestStackOffset);
 }
 
 void X87StackOptimization::HandleBinopStack(IROps Op64, bool VFOp64, IROps Op80, uint8_t DestStackOffset, uint8_t StackOffset1,
                                             uint8_t StackOffset2, bool Reverse) {
-  auto StackNode = LoadStackValue(StackOffset2);
-  HandleBinopValue(Op64, VFOp64, Op80, DestStackOffset, StackOffset2 != DestStackOffset, StackOffset1, StackNode, Reverse);
+  // Loading either can move both to the slow path
+  StackValue(StackOffset2);
+  StackValue(StackOffset1);
+  HandleBinopValue(Op64, VFOp64, Op80, DestStackOffset, StackOffset2 != DestStackOffset, StackOffset1, StackValue(StackOffset2), Reverse);
 }
 
 inline void X87StackOptimization::UpdateTopForPop_Slow(bool InvalidateTag) {
@@ -619,7 +942,8 @@ void X87StackOptimization::FlushCachedRegs() {
   for (size_t i = 0; i < FlushValuesPending.size(); i++) {
     if (FlushValuesPending[i]) {
       OrderedNode* TopOffsetAddress = GetOffsetTopAddressWithCache_Slow(i);
-      IREmit->_StoreMemFPR(Size, TopValueCache[i], TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size, MemOffsetType::SXTX, 1);
+      IREmit->_StoreMemFPR(Size, GetStackFormat(TopValueCache[i]), TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size,
+                           MemOffsetType::SXTX, 1);
       // store
       FlushValuesPending[i] = false;
     }
@@ -704,7 +1028,7 @@ Ref X87StackOptimization::SynchronizeStackValues() {
     const auto& [Valid, StackMember] = StackData.top(i);
 
     if (Valid == StackSlot::VALID) {
-      StoreStackValueAtOffset_Slow(StackMember.StackDataNode, i, false);
+      StoreStackValueAtOffset_Slow(StackMember, i, false);
     }
   }
   { // Set valid tags
@@ -737,6 +1061,16 @@ void X87StackOptimization::Run(IREmitter* Emit) {
   // Initialize IREmit member
   IREmit = Emit;
 
+  if (ReducedPrecisionMode) {
+    Format = ValueFormat::Reduced;
+  } else {
+    switch (HeaderOp->X87Precision) {
+    case 0: Format = ValueFormat::Float; break;
+    case 2: Format = ValueFormat::Double; break;
+    default: Format = ValueFormat::F80; break;
+    }
+  }
+
   // Run optimization proper
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
     auto BlockIROp = BlockHeader->CW<FEXCore::IR::IROp_CodeBlock>();
@@ -747,6 +1081,7 @@ void X87StackOptimization::Run(IREmitter* Emit) {
     IREmit->SetCurrentCodeBlock(BlockNode);
     for (auto [CodeNode, IROp] : CurrentIR.GetCode(BlockNode)) {
       if (!LoweredX87(IROp->Op)) {
+        InvalidateModesIfWritten(IROp);
         continue;
       }
       IREmit->SetWriteCursor(CodeNode);
@@ -810,27 +1145,31 @@ void X87StackOptimization::Run(IREmitter* Emit) {
 
       case OP_F80ADDVALUE: {
         const auto* Op = IROp->C<IROp_F80AddValue>();
-        HandleBinopValue(OP_VFADD, true, OP_F80ADD, 0, true, Op->SrcStack, CurrentIR.GetNode(Op->X80Src));
+        auto Operand = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
+        HandleBinopValue(OP_VFADD, true, OP_F80ADD, 0, true, Op->SrcStack, Operand);
         break;
       }
 
       case OP_F80SUBRVALUE:
       case OP_F80SUBVALUE: {
         const auto* Op = IROp->C<IROp_F80SubValue>();
-        HandleBinopValue(OP_VFSUB, true, OP_F80SUB, 0, true, Op->SrcStack, CurrentIR.GetNode(Op->X80Src), IROp->Op == OP_F80SUBRVALUE);
+        auto Operand = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
+        HandleBinopValue(OP_VFSUB, true, OP_F80SUB, 0, true, Op->SrcStack, Operand, IROp->Op == OP_F80SUBRVALUE);
         break;
       }
 
       case OP_F80DIVRVALUE:
       case OP_F80DIVVALUE: {
         const auto* Op = IROp->C<IROp_F80DivValue>();
-        HandleBinopValue(OP_VFDIV, true, OP_F80DIV, 0, true, Op->SrcStack, CurrentIR.GetNode(Op->X80Src), IROp->Op == OP_F80DIVRVALUE);
+        auto Operand = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
+        HandleBinopValue(OP_VFDIV, true, OP_F80DIV, 0, true, Op->SrcStack, Operand, IROp->Op == OP_F80DIVRVALUE);
         break;
       }
 
       case OP_F80MULVALUE: {
         const auto* Op = IROp->C<IROp_F80MulValue>();
-        HandleBinopValue(OP_VFMUL, true, OP_F80MUL, 0, true, Op->SrcStack, CurrentIR.GetNode(Op->X80Src));
+        auto Operand = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
+        HandleBinopValue(OP_VFMUL, true, OP_F80MUL, 0, true, Op->SrcStack, Operand);
         break;
       }
 
@@ -864,11 +1203,12 @@ void X87StackOptimization::Run(IREmitter* Emit) {
           OneConst = IREmit->_LoadNamedVectorConstant(OpSize::i128Bit, NamedVectorConstant::NAMED_VECTOR_X87_ONE);
         }
 
+        const auto One = DescribeSource(CurrentIR, OneConst);
         if (SlowPath) {
           UpdateTopForPush_Slow();
-          StoreStackValueAtOffset_Slow(OneConst);
+          StoreStackValueAtOffset_Slow(One);
         } else {
-          StackData.push(StackMemberInfo {OneConst});
+          StackData.push(One);
         }
         break;
       }
@@ -896,13 +1236,15 @@ void X87StackOptimization::Run(IREmitter* Emit) {
         }
 
         // Push values
+        StackMemberInfo Sin {SinValue}, Cos {CosValue};
+        Sin.Wide = Cos.Wide = true;
         if (SlowPath) {
-          StoreStackValueAtOffset_Slow(SinValue, 0, false);
+          StoreStackValueAtOffset_Slow(Sin, 0, false);
           UpdateTopForPush_Slow();
-          StoreStackValueAtOffset_Slow(CosValue, 0, true);
+          StoreStackValueAtOffset_Slow(Cos, 0, true);
         } else {
-          StackData.setTop(StackMemberInfo {SinValue});
-          StackData.push(StackMemberInfo {CosValue});
+          StackData.setTop(Sin);
+          StackData.push(Cos);
         }
         break;
       }
@@ -938,19 +1280,16 @@ void X87StackOptimization::Run(IREmitter* Emit) {
 
       case OP_PUSHSTACK: {
         const auto* Op = IROp->C<IROp_PushStack>();
-        auto* SourceNode = CurrentIR.GetNode(Op->X80Src);
+        auto Value = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
 
         if (SlowPath) {
           UpdateTopForPush_Slow();
-          StoreStackValueAtOffset_Slow(SourceNode);
+          StoreStackValueAtOffset_Slow(Value);
         } else {
-          if (Op->OriginalValue.IsInvalid()) {
-            // No original value to track - just push the converted data
-            StackData.push(StackMemberInfo {SourceNode});
-          } else {
-            auto* OriginalNode = CurrentIR.GetNode(Op->OriginalValue);
-            StackData.push(StackMemberInfo {SourceNode, OriginalNode, Op->LoadSize});
+          if (!Op->OriginalValue.IsInvalid()) {
+            Value.Source = {Op->LoadSize, CurrentIR.GetNode(Op->OriginalValue)};
           }
+          StackData.push(Value);
         }
         break;
       }
@@ -961,9 +1300,9 @@ void X87StackOptimization::Run(IREmitter* Emit) {
         auto Value = MigrateToSlowPath_IfInvalid(Offset);
 
         if (SlowPath) {
-          Ref St0 = LoadStackValueAtOffset_Slow(Offset);
+          const auto Copied = StackValueAtOffset_Slow(Offset);
           UpdateTopForPush_Slow();
-          StoreStackValueAtOffset_Slow(St0);
+          StoreStackValueAtOffset_Slow(Copied);
         } else {
           StackData.push(*Value);
         }
@@ -999,7 +1338,6 @@ void X87StackOptimization::Run(IREmitter* Emit) {
       case OP_STORESTACKMEM: {
         const auto* Op = IROp->C<IROp_StoreStackMem>();
         const auto& Value = MigrateToSlowPath_IfInvalid();
-        Ref StackNode = SlowPath ? LoadStackValueAtOffset_Slow() : Value->StackDataNode;
         Ref AddrNode = CurrentIR.GetNode(Op->Addr);
         Ref Offset = CurrentIR.GetNode(Op->Offset);
         OpSize Align = Op->Align;
@@ -1018,7 +1356,7 @@ void X87StackOptimization::Run(IREmitter* Emit) {
         OpSize StoreSize = Op->StoreSize;
         LOGMAN_THROW_A_FMT(Op->StoreSize == OpSize::i32Bit || Op->StoreSize == OpSize::i64Bit || Op->StoreSize == OpSize::f80Bit,
                            "Invalid store size in x87 store stack mem");
-        if (!SlowPath && Value->Source && Value->Source->Size == StoreSize) {
+        if (!SlowPath && CopiesMemory && Value->Source && Value->Source->Size == StoreSize) {
           Ref SourceValue = Value->Source->Node;
           if (Op->StoreSize == OpSize::f80Bit) {
             Store80BitToMem(Op, SourceValue, AddrNode, Offset, Align, OffsetType, OffsetScale);
@@ -1028,12 +1366,24 @@ void X87StackOptimization::Run(IREmitter* Emit) {
           break;
         }
 
+        auto& Stored = StackValue(0);
         if (ReducedPrecisionMode) {
-          StoreStackMem_Reduced_Helper(CurrentIR, Op, StackNode);
+          StoreStackMem_Reduced_Helper(CurrentIR, Op, GetStackFormat(Stored));
           break;
         }
 
-        StoreStackMem_Helper(CurrentIR, Op, StackNode);
+        if (StoreSize != OpSize::f80Bit && CanBeHost(Stored)) {
+          GetHost(Stored);
+          const bool Widens = Stored.HostSize == OpSize::i32Bit && StoreSize == OpSize::i64Bit;
+          const bool Narrows = Stored.HostSize == OpSize::i64Bit && StoreSize == OpSize::i32Bit;
+          Ref Modes = Narrows ? GetModes() : IREmit->Invalid();
+          Ref MayFlush = Widens && !Stored.Tagged ? GetMayFlush() : IREmit->Invalid();
+          Ref Float = IREmit->_X87ToFloat(StoreSize, Stored.Host, Modes, MayFlush, Stored.HostSize, Stored.Tagged);
+          IREmit->_StoreMemFPR(StoreSize, Float, AddrNode, Offset, Align, OffsetType, OffsetScale);
+          break;
+        }
+
+        StoreStackMem_Helper(CurrentIR, Op, GetStackFormat(Stored));
         break;
       }
 
@@ -1045,7 +1395,7 @@ void X87StackOptimization::Run(IREmitter* Emit) {
 
         // Need to store st0 to stack location - basically a copy.
         if (SlowPath) {
-          StoreStackValueAtOffset_Slow(LoadStackValueAtOffset_Slow(), Offset);
+          StoreStackValueAtOffset_Slow(StackValueAtOffset_Slow(0), Offset);
         } else {
           StackData.setTop(*Value, Offset);
         }
@@ -1070,8 +1420,10 @@ void X87StackOptimization::Run(IREmitter* Emit) {
 
         if (ValidTop != StackSlot::VALID || ValidOffset != StackSlot::VALID) {
           // Slow path: do actual memory operations
-          Ref ValueTop = LoadStackValue();
-          Ref ValueOffset = LoadStackValue(Offset);
+          StackValue(0);
+          StackValue(Offset);
+          const auto ValueTop = StackValue(0);
+          const auto ValueOffset = StackValue(Offset);
           StoreStackValue(ValueOffset, 0, true);
           StoreStackValue(ValueTop, Offset, true);
         } else {
@@ -1082,90 +1434,104 @@ void X87StackOptimization::Run(IREmitter* Emit) {
         break;
       }
 
-      case OP_F80STACKCHANGESIGN: {
-        Ref Value = LoadStackValue();
+      case OP_F80STACKCHANGESIGN:
+      case OP_F80STACKABS: {
+        const bool Negates = IROp->Op == OP_F80STACKCHANGESIGN;
+        auto& Value = StackValue(0);
+
+        if (CanBeHost(Value)) {
+          GetHost(Value);
+          StackMemberInfo Result {};
+          Result.HostSize = Value.HostSize;
+          Result.Tagged = Value.Tagged;
+          Result.Slots = Value.Slots;
+          Result.Host = Negates ? Ref(IREmit->_X87Negate(Value.HostSize, Value.Host)) : Ref(IREmit->_X87Abs(Value.HostSize, Value.Host));
+          StoreStackValue(Result);
+          break;
+        }
 
         // We need a couple of intermediate instructions to change the sign
         // of a value
-        Ref ResultNode {};
+        Ref Data = GetStackFormat(Value);
+        StackMemberInfo Result {};
+        Result.Wide = Value.Wide;
         if (ReducedPrecisionMode) {
-          ResultNode = IREmit->_VFNeg(OpSize::i64Bit, OpSize::i64Bit, Value);
+          Result.StackDataNode =
+            Negates ? Ref(IREmit->_VFNeg(OpSize::i64Bit, OpSize::i64Bit, Data)) : Ref(IREmit->_VFAbs(OpSize::i64Bit, OpSize::i64Bit, Data));
         } else {
           Ref HelperNode = IREmit->_LoadNamedVectorConstant(OpSize::i128Bit, IR::NamedVectorConstant::NAMED_VECTOR_F80_SIGN_MASK);
-          ResultNode = IREmit->_VXor(OpSize::i128Bit, Value, HelperNode);
+          Result.StackDataNode =
+            Negates ? Ref(IREmit->_VXor(OpSize::i128Bit, Data, HelperNode)) : Ref(IREmit->_VAndn(OpSize::i128Bit, Data, HelperNode));
         }
-        StoreStackValue(ResultNode);
-        break;
-      }
-
-      case OP_F80STACKABS: {
-        Ref Value = LoadStackValue();
-
-        Ref ResultNode {};
-        if (ReducedPrecisionMode) {
-          ResultNode = IREmit->_VFAbs(OpSize::i64Bit, OpSize::i64Bit, Value);
-        } else {
-          // Intermediate insts
-          Ref HelperNode = IREmit->_LoadNamedVectorConstant(OpSize::i128Bit, IR::NamedVectorConstant::NAMED_VECTOR_F80_SIGN_MASK);
-          ResultNode = IREmit->_VAndn(OpSize::i128Bit, Value, HelperNode);
-        }
-        StoreStackValue(ResultNode);
+        StoreStackValue(Result);
         break;
       }
 
       case OP_F80CMPSTACK: {
         const auto* Op = IROp->C<IROp_F80CmpStack>();
         auto Offset = Op->SrcStack;
-        Ref StackValue1 = LoadStackValue();
-        Ref StackValue2 = LoadStackValue(Offset);
-
-        Ref CmpNode {};
-        if (ReducedPrecisionMode) {
-          CmpNode = IREmit->_FCmp(OpSize::i64Bit, StackValue1, StackValue2);
-        } else {
-          CmpNode = IREmit->_F80Cmp(StackValue1, StackValue2);
-        }
+        // Loading either can move both to the slow path
+        StackValue(0);
+        StackValue(Offset);
+        Ref CmpNode = Compare(StackValue(0), StackValue(Offset));
 
         IREmit->ReplaceUsesWithAfter(CodeNode, CmpNode, CodeNode);
         break;
       }
       case OP_F80STACKTEST: {
         const auto* Op = IROp->C<IROp_F80StackTest>();
-        auto Offset = Op->SrcStack;
-        auto StackNode = LoadStackValue(Offset);
-        Ref ZeroConst = IREmit->_VCastFromGPR(ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit, OpSize::i64Bit, GetConstant(0));
+        auto& Value = StackValue(Op->SrcStack);
 
-        Ref CmpNode {};
-        if (ReducedPrecisionMode) {
-          CmpNode = IREmit->_FCmp(OpSize::i64Bit, StackNode, ZeroConst);
+        StackMemberInfo Zero {};
+        if (CanBeHost(Value)) {
+          GetHost(Value);
+          Zero = HostResult(ConstantHost(Value.HostSize, 0), Value.HostSize, 0);
         } else {
-          CmpNode = IREmit->_F80Cmp(StackNode, ZeroConst);
+          Zero.StackDataNode = IREmit->_VCastFromGPR(ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit, OpSize::i64Bit, GetConstant(0));
         }
-        IREmit->ReplaceUsesWithAfter(CodeNode, CmpNode, CodeNode);
+        IREmit->ReplaceUsesWithAfter(CodeNode, Compare(Value, Zero), CodeNode);
         break;
       }
 
 
       case OP_F80CMPVALUE: {
         const auto* Op = IROp->C<IROp_F80CmpValue>();
-        const auto& Value = CurrentIR.GetNode(Op->X80Src);
-        auto StackNode = LoadStackValue();
-
-        Ref CmpNode {};
-        if (ReducedPrecisionMode) {
-          CmpNode = IREmit->_FCmp(OpSize::i64Bit, StackNode, Value);
-        } else {
-          CmpNode = IREmit->_F80Cmp(StackNode, Value);
-        }
-        IREmit->ReplaceUsesWithAfter(CodeNode, CmpNode, CodeNode);
+        auto Operand = DescribeSource(CurrentIR, CurrentIR.GetNode(Op->X80Src));
+        IREmit->ReplaceUsesWithAfter(CodeNode, Compare(StackValue(0), Operand), CodeNode);
         break;
       }
 
       case OP_SYNCSTACKTOSLOW: {
         // This synchronizes stack values but doesn't necessarily moves us off the FastPath!
+        if (!SlowPath) {
+          for (size_t i = 0; i < StackData.size; i++) {
+            if (StackData.isValid(i)) {
+              GetStackFormat(StackData.at(i));
+            }
+          }
+        }
         Ref NewTop = SynchronizeStackValues();
         FlushCachedRegs();
+        if (!SlowPath) {
+          // The virtual stack goes on; these copies must not keep its slots
+          for (auto& Copy : TopValueCache) {
+            Copy = StackMemberInfo {Copy.StackDataNode};
+          }
+        }
         IREmit->ReplaceUsesWithAfter(CodeNode, NewTop, CodeNode);
+        break;
+      }
+
+      case OP_X87STACKTOP: {
+        Ref Top = SlowPath ? GetTopWithCache_Slow() : GetOffsetTopWithCache_Slow(StackData.TopOffset, true);
+        IREmit->ReplaceUsesWithAfter(CodeNode, Top, CodeNode);
+        break;
+      }
+
+      case OP_X87STACKTOINT: {
+        const auto* Op = IROp->C<IROp_X87StackToInt>();
+        Ref Integer = ToInteger(Op->Header.Size, Op->Truncate);
+        IREmit->ReplaceUsesWithAfter(CodeNode, Integer, CodeNode);
         break;
       }
 
@@ -1194,15 +1560,16 @@ void X87StackOptimization::Run(IREmitter* Emit) {
       }
 
       case OP_F80ROUNDSTACK: {
-        Ref St0 = LoadStackValue();
-
-        Ref Value {};
+        auto& Value = StackValue(0);
         if (ReducedPrecisionMode) {
-          Value = IREmit->_Vector_FToI(OpSize::i64Bit, OpSize::i64Bit, St0, RoundMode::Host);
+          StoreStackValue(StackMemberInfo {IREmit->_Vector_FToI(OpSize::i64Bit, OpSize::i64Bit, GetStackFormat(Value), RoundMode::Host)});
+        } else if (CanBeHost(Value)) {
+          GetHost(Value);
+          const auto Slot = AllocateSlot(Value.Slots);
+          StoreStackValue(HostResult(IREmit->_X87Round(Value.HostSize, Value.Host, Value.Tagged, Slot), Value.HostSize, 1U << Slot));
         } else {
-          Value = IREmit->_F80Round(St0);
+          StoreStackValue(StackMemberInfo {IREmit->_F80Round(GetStackFormat(Value))});
         }
-        StoreStackValue(Value);
         break;
       }
 
@@ -1211,11 +1578,31 @@ void X87StackOptimization::Run(IREmitter* Emit) {
 
         auto StackOffset1 = Op->SrcStack1;
         auto StackOffset2 = Op->SrcStack2;
-        Ref Value1 = LoadStackValue(StackOffset1);
-        Ref Value2 = LoadStackValue(StackOffset2);
+        Ref Mask = CurrentIR.GetNode(Op->VectorMask);
+        // Either can move both to the slow path
+        StackValue(StackOffset1);
+        StackValue(StackOffset2);
+        auto& Value1 = StackValue(StackOffset1);
+        auto& Value2 = StackValue(StackOffset2);
 
-        Ref StackNode = IREmit->_VBSL(OpSize::i128Bit, CurrentIR.GetNode(Op->VectorMask), Value1, Value2);
-        StoreStackValue(StackNode, 0, StackOffset1 && StackOffset2);
+        StackMemberInfo Result {};
+        // A result that could name many slots would run out of them
+        constexpr int MaxSlots = 2;
+        if (Value1.Host && Value2.Host && Value1.HostSize == Value2.HostSize && Value1.Tagged == Value2.Tagged &&
+            std::popcount<uint16_t>(Value1.Slots | Value2.Slots) <= MaxSlots) {
+          Result = Value1;
+          Result.StackDataNode = nullptr;
+          Result.Integer = nullptr;
+          Result.Source.reset();
+          Result.Host = IREmit->_VBSL(OpSize::i128Bit, Mask, Value1.Host, Value2.Host);
+          Result.Slots = Value1.Slots | Value2.Slots;
+        } else {
+          Ref Data1 = GetStackFormat(Value1);
+          Ref Data2 = GetStackFormat(Value2);
+          Result.StackDataNode = IREmit->_VBSL(OpSize::i128Bit, Mask, Data1, Data2);
+          Result.Wide = Value1.Wide || Value2.Wide;
+        }
+        StoreStackValue(Result, 0, StackOffset1 && StackOffset2);
         break;
       }
 

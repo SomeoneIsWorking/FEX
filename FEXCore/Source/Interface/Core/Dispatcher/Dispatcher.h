@@ -140,6 +140,28 @@ private:
   void RoundF80(ARMEmitter::Register Sig, ARMEmitter::Register Exponent, ARMEmitter::Register SignExp, ARMEmitter::Register Scratch,
                 ARMEmitter::ForwardLabel* Slow);
 
+  // The out-of-line half of the JIT's x87 operations on host floats (X87Handlers.cpp)
+  std::array<uint64_t, FEXCore::Core::X87HANDLER_MAX> X87HandlerAddresses {};
+  struct X87Routines {
+    ARMEmitter::BackwardLabel Box, Unbox, Tag;
+  };
+  void EmitX87Handlers();
+  void EmitX87Box(X87Routines& Routines);
+  void EmitX87Unbox(X87Routines& Routines);
+  uint64_t EmitX87Arith(X87Routines& Routines, FEXCore::Core::X87HandlerIndex Handler, FEXCore::Core::FallbackHandlerIndex Softfloat);
+  uint64_t EmitX87Convert(X87Routines& Routines, FEXCore::Core::FallbackHandlerIndex Softfloat, uint32_t FloatBits, bool ToInt16);
+  uint64_t EmitX87Compare(X87Routines& Routines);
+  uint64_t EmitX87Round(X87Routines& Routines);
+  uint64_t EmitX87FromInt64(X87Routines& Routines);
+  void EnterX87Handler();
+  void LeaveX87Handler();
+  void BoxX87Operand(X87Routines& Routines, uint32_t DescriptorBit);
+  void CallF80Handler(FEXCore::Core::FallbackHandlerIndex Softfloat);
+  void X87OperandToDouble(ARMEmitter::VRegister Value, ARMEmitter::Register Bits, uint32_t DescriptorBit, ARMEmitter::ForwardLabel* Slow);
+  void LoadX87SlotDouble(ARMEmitter::VRegister Value, ARMEmitter::Register Bits, ARMEmitter::Register Sign);
+  void StoreX87SlotDouble(ARMEmitter::Register Bits, ARMEmitter::Register Sign, ARMEmitter::Register Scratch);
+  void CheckX87FloatExponent(ARMEmitter::VRegister Value, ARMEmitter::ForwardLabel* Outside);
+
   // Shared label set for the LUT-based F64 log2 path used by both FYL2X and
   // FYL2XP1. The pool is emitted once via EmitF64Log2Constants.
   struct F64Log2Constants {

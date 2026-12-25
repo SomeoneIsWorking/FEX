@@ -103,29 +103,7 @@ void OpDispatchBuilder::FILD(OpcodeArgs) {
   // Read from memory
   Ref Data = LoadSourceGPR_WithOpSize(Op, Op->Src[0], ReadWidth, Op->Flags);
 
-  // Sign extend to 64bits
-  if (ReadWidth != OpSize::i64Bit) {
-    Data = _Sbfe(OpSize::i64Bit, IR::OpSizeAsBits(ReadWidth), 0, Data);
-  }
-
-  // We're about to clobber flags to grab the sign, so save NZCV.
-  SaveNZCV();
-
-  // Extract sign and make integer absolute
-  auto zero = Constant(0);
-  _SubNZCV(OpSize::i64Bit, Data, zero);
-  auto sign = _NZCVSelect(OpSize::i64Bit, CondClass::SLT, Constant(0x8000), zero);
-  auto absolute = _Neg(OpSize::i64Bit, Data, CondClass::MI);
-
-  // left justify the absolute integer
-  auto shift = Sub(OpSize::i64Bit, Constant(63), _FindMSB(IR::OpSize::i64Bit, absolute));
-  auto shifted = _Lshl(OpSize::i64Bit, absolute, shift);
-
-  auto adjusted_exponent = Sub(OpSize::i64Bit, Constant(0x3fff + 63), shift);
-  auto zeroed_exponent = _Select(OpSize::i64Bit, OpSize::i64Bit, CondClass::EQ, absolute, zero, zero, adjusted_exponent);
-  auto upper = _Or(OpSize::i64Bit, sign, zeroed_exponent);
-
-  Ref ConvertedData = _VLoadTwoGPRs(shifted, upper);
+  Ref ConvertedData = _F80FromInt(Data, ReadWidth);
   _PushStack(ConvertedData, Invalid(), OpSize::iInvalid);
   StoreX87FIP(Op);
 }
@@ -157,33 +135,7 @@ void OpDispatchBuilder::FSTToStack(OpcodeArgs) {
 // Store integer to memory (possibly with truncation)
 void OpDispatchBuilder::FIST(OpcodeArgs, bool Truncate) {
   const auto Size = OpSizeFromSrc(Op);
-  Ref Data = _ReadStackValue(0);
-
-  // For 16-bit integers, we need to manually check for overflow
-  // since _F80CVTInt doesn't handle 16-bit overflow detection properly
-  if (Size == OpSize::i16Bit) {
-    // Extract the 80-bit float value to check for special cases
-    // Get the upper 64 bits which contain sign and exponent and then the exponent from upper.
-    Ref Upper = _VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, Data, 1);
-    Ref Exponent = _And(OpSize::i64Bit, Upper, Constant(0x7fff));
-
-    // Check for NaN/Infinity: exponent = 0x7fff
-    SaveNZCV();
-    SubWithFlags(OpSize::i64Bit, Exponent, 0x7fff);
-    Ref IsSpecial = _NZCVSelect01(CondClass::EQ);
-
-    // For overflow detection, check if exponent indicates a value >= 2^15
-    // Biased exponent for 2^15 is 0x3fff + 15 = 0x400e
-    SubWithFlags(OpSize::i64Bit, Exponent, 0x400e);
-    Ref IsOverflow = _NZCVSelect01(CondClass::UGE);
-
-    // Set Invalid Operation flag if overflow or special value
-    // The x87 exception flags are sticky. Preserve earlier result
-    Ref InvalidFlag = _Or(OpSize::i64Bit, IsSpecial, IsOverflow);
-    SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(_Or(OpSize::i32Bit, GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC), InvalidFlag));
-  }
-
-  Data = _F80CVTInt(Size, Data, Truncate);
+  Ref Data = _X87StackToInt(Size, Truncate);
 
   StoreResultGPR_WithOpSize(Op, Op->Dest, Data, Size, OpSize::i8Bit,
                             CTX->IsVectorAtomicTSOEnabled() ? MemoryAccessType::DEFAULT : MemoryAccessType::NONTSO);
@@ -629,10 +581,6 @@ void OpDispatchBuilder::X87FSTCW(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::X87FLDCW(OpcodeArgs) {
-  // FIXME: Because loading control flags will affect several instructions in fast path, we might have
-  // to switch for now to slow mode whenever these are manually changed.
-  // Remove the next line and try DF_04.asm in fast path.
-  _StackForceSlow();
   Ref NewFCW = LoadSourceGPR(Op, Op->Src[0], Op->Flags);
   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
 }
@@ -800,7 +748,7 @@ Ref OpDispatchBuilder::ReconstructFSW_Helper(Ref T) {
 // There's no load Status Word instruction but you can load it through frstor
 // or fldenv.
 void OpDispatchBuilder::X87FNSTSW(OpcodeArgs, bool DestRAX) {
-  Ref TopValue = _SyncStackToSlow();
+  Ref TopValue = _X87StackTop();
   Ref StatusWord = ReconstructFSW_Helper(TopValue);
   if (DestRAX) {
     StoreGPRRegister(X86State::REG_RAX, StatusWord, OpSize::i16Bit);

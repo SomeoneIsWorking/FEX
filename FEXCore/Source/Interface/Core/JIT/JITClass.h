@@ -110,6 +110,27 @@ private:
   };
   fextl::vector<PendingJumpThunk> PendingJumpThunks;
 
+  // The out-of-line calls of a block's x87 operations, emitted after it (X87Ops.cpp)
+  struct X87HandlerCall {
+    ARMEmitter::ForwardLabel Entry;
+    ARMEmitter::BackwardLabel Return;
+    FEXCore::Core::X87HandlerIndex Handler;
+    uint32_t Descriptor {};
+    std::optional<ARMEmitter::VRegister> A, B;
+    // An integer operand, given in TMP3
+    std::optional<ARMEmitter::Register> Integer;
+    // Where the result goes: VTMP1 or TMP1 is copied there
+    std::variant<ARMEmitter::VRegister, ARMEmitter::Register> Result {ARMEmitter::Reg::zr};
+  };
+  fextl::vector<X87HandlerCall> PendingX87HandlerCalls;
+  void ReturnFromX87Handler(X87HandlerCall&& Call);
+  void EmitX87HandlerCalls();
+  void CheckX87Exponent(ARMEmitter::VRegister Value, bool Is64, ARMEmitter::Register Modes, ARMEmitter::ForwardLabel* Slow);
+  void CheckX87NotNaN(ARMEmitter::VRegister Value, bool Is64, ARMEmitter::ForwardLabel* Slow);
+  void X87FloatToDouble(ARMEmitter::VRegister Dst, ARMEmitter::VRegister Src);
+  void X87DoubleToFloat(ARMEmitter::VRegister Dst, ARMEmitter::VRegister Src);
+  void BoxX87(ARMEmitter::VRegister Dst, ARMEmitter::Register Significand, ARMEmitter::Register SignExponent);
+
   Utils::PoolBufferWithTimedRetirement<uint8_t*, 5000, 500> TempCodeBufferAllocator;
 
   static uint64_t ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record);

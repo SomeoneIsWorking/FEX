@@ -163,7 +163,7 @@
         "SwitchGen": false,
         "JITDispatchOverride": "NoOp"
       },
-      "IRHeader SSA:$Blocks, u64:$OriginalRIP, u32:$BlockCount, u32:$NumHostInstructions, u32:$SpillSlots, i1:$PostRA{false}, i1:$HasX87{false}, i1:$ReadsParity{false}": {
+      "IRHeader SSA:$Blocks, u64:$OriginalRIP, u32:$BlockCount, u32:$NumHostInstructions, u32:$SpillSlots, i1:$PostRA{false}, i1:$HasX87{false}, i1:$ReadsParity{false}, u8:$X87Precision{3}": {
         "SwitchGen": false,
         "JITDispatchOverride": "NoOp"
       },
@@ -2953,6 +2953,106 @@
         "HasSideEffects": true,
         "DestSize": "OpSize::i64Bit"
       },
+      "GPR = X87StackTop": {
+        "Desc": [
+          "Returns the current stack top, with nothing written back."
+        ],
+        "X87": true,
+        "HasSideEffects": true,
+        "DestSize": "OpSize::i64Bit"
+      },
+      "GPR = X87StackToInt OpSize:#Size, i1:$Truncate": {
+        "Desc": [
+          "Converts the value at the top of the stack to an integer."
+        ],
+        "X87": true,
+        "HasSideEffects": true,
+        "DestSize": "Size"
+      },
+      "GPR = X87Modes u8:$Precision": {
+        "Desc": [
+          "A mask of the exponent bits a result may have: zero unless the control word has this precision and rounds",
+          "to nearest, and the host does too. Precision 0xff accepts any."
+        ],
+        "DestSize": "OpSize::i32Bit"
+      },
+      "GPR = X87MayFlush": {
+        "Desc": [
+          "Nonzero when the host replaces denormal operands with zero."
+        ],
+        "DestSize": "OpSize::i32Bit"
+      },
+      "FPR = X87Arith OpSize:#Size, FPR:$A, FPR:$B, GPR:$Modes, GPR:$MayFlush, u8:$Handler, OpSize:$ASize, i1:$ATagged, OpSize:$BSize, i1:$BTagged, u8:$Slot": {
+        "Desc": [
+          "An x87 operation on host floats, out of line for whatever a host operation does not answer (X87Values.h).",
+          "Handler names the operation. The result is tagged, with $Slot. MayFlush is only given when it matters.",
+          "It can set the invalid flag."
+        ],
+        "HasSideEffects": true,
+        "DestSize": "Size"
+      },
+      "FPR = X87Round OpSize:#Size, FPR:$Src, i1:$Tagged, u8:$Slot": {
+        "Desc": [
+          "The nearest integral value by the control word's rounding, tagged."
+        ],
+        "HasSideEffects": true,
+        "DestSize": "Size"
+      },
+      "GPR = X87Compare FPR:$A, FPR:$B, GPR:$MayFlush, OpSize:$ASize, i1:$ATagged, OpSize:$BSize, i1:$BTagged": {
+        "Desc": [
+          "F80Cmp on host floats."
+        ],
+        "DestSize": "OpSize::i32Bit"
+      },
+      "FPR = X87ToFloat OpSize:#Size, FPR:$Src, GPR:$Modes, GPR:$MayFlush, OpSize:$SrcSize, i1:$Tagged": {
+        "Desc": [
+          "F80CVT of a host float."
+        ],
+        "DestSize": "Size"
+      },
+      "GPR = X87ToInt OpSize:#Size, FPR:$Src, OpSize:$SrcSize, i1:$Tagged, i1:$Truncate": {
+        "Desc": [
+          "F80CVTInt of a host float. Sets the invalid flag for a 16-bit integer out of range."
+        ],
+        "HasSideEffects": true,
+        "DestSize": "Size"
+      },
+      "FPR = X87Box FPR:$Src, OpSize:$SrcSize, i1:$Tagged": {
+        "Desc": [
+          "The 80-bit value of a host float."
+        ],
+        "DestSize": "OpSize::i128Bit"
+      },
+      "FPR = X87Unbox OpSize:#Size, FPR:$Src, u8:$Slot": {
+        "Desc": [
+          "A tagged host float from an 80-bit value."
+        ],
+        "DestSize": "Size"
+      },
+      "FPR = X87Negate OpSize:#Size, FPR:$Src": {
+        "Desc": [
+          "Flips the sign bit, of a tag or a NaN as well."
+        ],
+        "DestSize": "Size"
+      },
+      "FPR = X87Abs OpSize:#Size, FPR:$Src": {
+        "Desc": [
+          "Clears the sign bit, of a tag or a NaN as well."
+        ],
+        "DestSize": "Size"
+      },
+      "FPR = X87FromInt GPR:$Src, OpSize:$SrcSize, u8:$Slot": {
+        "Desc": [
+          "A signed integer as a double, tagged. Only a 64-bit source can need the slot."
+        ],
+        "DestSize": "OpSize::i64Bit"
+      },
+      "FPR = F80FromInt GPR:$Src, OpSize:$SrcSize": {
+        "Desc": [
+          "A signed integer of 16, 32 or 64 bits as an 80-bit value."
+        ],
+        "DestSize": "OpSize::i128Bit"
+      },
       "StackForceSlow": {
         "Desc": [
           "Forces the slow path."
@@ -3062,6 +3162,7 @@
         "X87": true
       },
       "FPR = F80Add FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3095,6 +3196,7 @@
           "The result is returned.",
           "`FPR = X80Src2 - X80Src1`"
         ],
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3113,6 +3215,7 @@
         "X87": true
       },
       "FPR = F80Mul FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3149,6 +3252,7 @@
           "The result is returned.",
           "`FPR = X80Src1 / X80Src2`"
         ],
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3193,6 +3297,7 @@
         "HasSideEffects": true
       },
       "FPR = F80ATAN FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3201,6 +3306,7 @@
         "HasSideEffects": true
       },
       "FPR = F80FPREM FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3209,6 +3315,7 @@
         "HasSideEffects": true
       },
       "FPR = F80FPREM1 FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3217,6 +3324,7 @@
         "HasSideEffects": true
       },
       "FPR = F80SCALE FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3244,6 +3352,7 @@
         "HasSideEffects": true
       },
       "FPR = F80Round FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3252,10 +3361,12 @@
         "HasSideEffects": true
       },
       "FPR = F80F2XM1 FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
       "FPR = F80TAN FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3264,6 +3375,7 @@
         "HasSideEffects": true
       },
       "FPR = F80SIN FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3272,6 +3384,7 @@
         "HasSideEffects": true
       },
       "FPR = F80COS FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3289,6 +3402,7 @@
         "HasSideEffects": true
       },
       "FPR = F80SQRT FPR:$X80Src": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3350,6 +3464,7 @@
         "X87": true
       },
       "FPR = F80FYL2X FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
@@ -3364,6 +3479,7 @@
         "X87": true
       },
       "FPR = F80FYL2XP1 FPR:$X80Src1, FPR:$X80Src2": {
+        "HasSideEffects": true,
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },

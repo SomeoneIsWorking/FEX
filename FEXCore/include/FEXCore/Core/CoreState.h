@@ -359,6 +359,30 @@ enum FallbackHandlerIndex {
   OPINDEX_MAX,
 };
 
+// Out-of-line half of the x87 operations the JIT computes as host floats (X87Values.h)
+enum X87HandlerIndex {
+  X87HANDLER_ADD = 0,
+  X87HANDLER_SUB,
+  X87HANDLER_MUL,
+  X87HANDLER_DIV,
+  X87HANDLER_SQRT,
+  X87HANDLER_ROUND,
+  X87HANDLER_COMPARE,
+  X87HANDLER_TO_F32,
+  X87HANDLER_TO_F64,
+  X87HANDLER_TO_I16,
+  X87HANDLER_TO_I32,
+  X87HANDLER_TO_I64,
+  X87HANDLER_TRUNCATE_TO_I16,
+  X87HANDLER_TRUNCATE_TO_I32,
+  X87HANDLER_TRUNCATE_TO_I64,
+  X87HANDLER_BOX,
+  X87HANDLER_UNBOX,
+  X87HANDLER_FROM_I64,
+
+  X87HANDLER_MAX,
+};
+
 struct FallbackABIInfo {
   uint64_t ABIHandler;
   uint64_t Func;
@@ -424,6 +448,7 @@ struct JITPointers {
   uint64_t F64FYL2XP1Handler {};
   uint64_t F64FPREMHandler {};
   uint64_t F64FPREM1Handler {};
+  uint64_t X87Handlers[X87HandlerIndex::X87HANDLER_MAX] {};
   /**  @} */
 
   // Copy of process-wide named vector constants data.
@@ -472,6 +497,10 @@ struct CpuStateFrame {
 
   // Pointers that the JIT needs to load to remove relocations
   JITPointers Pointers;
+
+  // What tagged host floats stand for, live only inside a block (X87Values.h)
+  static constexpr size_t NUM_X87_SLOTS = 16;
+  alignas(16) uint64_t X87Slots[NUM_X87_SLOTS][2];
 };
 static_assert(offsetof(CpuStateFrame, State) == 0, "CPUState must be first member in CpuStateFrame");
 static_assert(offsetof(CpuStateFrame, Pointers) % 8 == 0, "JITPointers need to be aligned to 8 bytes");

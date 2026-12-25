@@ -655,6 +655,7 @@ void Dispatcher::EmitDispatcher() {
     ABIPointers[FABI_F80_TRUNCATE_TO_I32] = InFrontOf(FABI_I32_I16_F80_PTR, [this] { EmitF80ToInt(32, true); });
     ABIPointers[FABI_F80_TRUNCATE_TO_I64] = InFrontOf(FABI_I64_I16_F80_PTR, [this] { EmitF80ToInt(64, true); });
   }
+  EmitX87Handlers();
 
   (void)Bind(&l_CTX);
   dc64(reinterpret_cast<uintptr_t>(CTX));
@@ -2708,6 +2709,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread) 
     Ptrs.F64FYL2XP1Handler = F64FYL2XP1HandlerAddress;
     Ptrs.F64FPREMHandler = F64FPREMHandlerAddress;
     Ptrs.F64FPREM1Handler = F64FPREM1HandlerAddress;
+    std::copy(X87HandlerAddresses.begin(), X87HandlerAddresses.end(), Ptrs.X87Handlers);
 
     // Fill in the fallback handlers
     InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);

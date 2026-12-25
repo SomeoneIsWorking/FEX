@@ -553,6 +553,8 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
     Thread->OpDispatcher->BeginFunction(GuestRIP, &CodeBlocks, BlockInfo->TotalInstructionCount, BlockInfo->Is64BitMode,
                                         AreMonoHacksActive() && MonoBackpatcherBlock.load(std::memory_order_relaxed) == GuestRIP);
 
+    Thread->OpDispatcher->SetX87Precision((Thread->CurrentFrame->State.FCW >> 8) & 3);
+
     const auto GPRSize = Thread->OpDispatcher->GetGPROpSize();
 
 #ifdef ZYDIS_DISASSEMBLER

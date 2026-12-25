@@ -37,6 +37,7 @@ set(SRCS
   Interface/Core/ArchHelpers/Arm64Emitter.cpp
   Interface/Core/Dispatcher/Dispatcher.cpp
   Interface/Core/Dispatcher/F80Arithmetic.cpp
+  Interface/Core/Dispatcher/X87Handlers.cpp
   Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp
   Interface/Core/Interpreter/Fallbacks/StringCompareFallbacks.cpp
   Interface/Core/JIT/JIT.cpp
@@ -49,6 +50,7 @@ set(SRCS
   Interface/Core/JIT/MiscOps.cpp
   Interface/Core/JIT/MoveOps.cpp
   Interface/Core/JIT/VectorOps.cpp
+  Interface/Core/JIT/X87Ops.cpp
   Interface/Core/JIT/Arm64Relocations.cpp
   Interface/Core/X86Tables/BaseTables.cpp
   Interface/Core/X86Tables/DDDTables.cpp

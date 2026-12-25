@@ -1302,6 +1302,11 @@ public:
     return Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
   }
 
+  // The precision control the block is translated for, a hint
+  void SetX87Precision(uint8_t Precision) {
+    CurrentHeader->X87Precision = Precision;
+  }
+
 protected:
   void RecordX87Use() override {
     CurrentHeader->HasX87 = true;
