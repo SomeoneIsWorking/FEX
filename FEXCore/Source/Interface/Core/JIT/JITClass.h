@@ -639,6 +639,9 @@ private:
 
   void EmitSuspendInterruptCheck();
 
+  // Windows raises an integer division by zero for the breakpoint its own ARM64 code uses. A no-op elsewhere.
+  void EmitDivideByZeroCheck(IR::OpSize Size, ARMEmitter::Register Divisor);
+
   void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF);
 
   [[nodiscard]] CodeBuffer::CodeBufferAllocation AllocateCodeBufferInSharedCache(size_t Size);

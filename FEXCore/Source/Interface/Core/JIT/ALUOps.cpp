@@ -1027,6 +1027,8 @@ DEF_OP(Div) {
   auto Lower = GetReg(Op->Lower);
   auto Divisor = GetReg(Op->Divisor);
 
+  EmitDivideByZeroCheck(OpSize, Divisor);
+
   if (Op->Upper.IsInvalid()) {
     const auto EmitSize = ConvertSize(IROp);
 
@@ -1152,6 +1154,8 @@ DEF_OP(UDiv) {
   const auto Remainder = GetReg(Op->OutRemainder);
   const auto Lower = GetReg(Op->Lower);
   const auto Divisor = GetReg(Op->Divisor);
+
+  EmitDivideByZeroCheck(OpSize, Divisor);
 
   // Each source is OpSize in size
   // So you can have up to a 128bit divide from x86-64=

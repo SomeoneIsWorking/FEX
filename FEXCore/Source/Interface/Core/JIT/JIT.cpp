@@ -812,6 +812,17 @@ void Arm64JITCore::EmitSuspendInterruptCheck() {
 #endif
 }
 
+void Arm64JITCore::EmitDivideByZeroCheck(IR::OpSize Size, ARMEmitter::Register Divisor) {
+#ifdef _WIN32
+  static constexpr uint16_t DivideByZeroMagic {0xF004};
+
+  ARMEmitter::ForwardLabel l_NotZero;
+  (void)cbnz(Size == IR::OpSize::i64Bit ? ARMEmitter::Size::i64Bit : ARMEmitter::Size::i32Bit, Divisor, &l_NotZero);
+  brk(DivideByZeroMagic);
+  (void)Bind(&l_NotZero);
+#endif
+}
+
 void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF) {
   // Get the address of the JITCodeHeader and store in to the core state.
   // Two instruction cost, each 1 cycle.
